@@ -26,6 +26,10 @@ MiPointSystem is the source of truth for identities, wallets, accounting, paymen
 
 The scoped `POST /v1/wallet/purchases` endpoint is available to integrations with `wallet:write`. It atomically debits a purchase using promotional, earned, then purchased balances, while respecting active reservations. Integrations can also create a two-minute hold with `POST /v1/wallet/reservations`, finalize it with `POST /v1/wallet/reservations/{reservation_id}/complete`, or release it with `POST /v1/wallet/reservations/{reservation_id}/cancel`. Payment, generic balance mutation, and store/catalog endpoints are not exposed; extraordinary Rewards funding remains disabled until administrative authorization is implemented.
 
+## Commerce design
+
+The proposed catalog, order, payment, fulfillment, and entitlement boundaries are documented in [docs/COMMERCE_SPEC.md](docs/COMMERCE_SPEC.md). This is a technical contract only; commerce write endpoints and payment flows remain disabled until the listed business and authorization decisions are approved.
+
 ## Ledger design
 
 The current ledger model and its pending economic decisions are documented in [docs/LEDGER_SPEC.md](docs/LEDGER_SPEC.md). The internal wallet and funded Rewards services now provide atomic posting, scoped idempotency and allocation-level concurrency control. BRL reconciliation remains in the Rewards Treasury domain. Scope enforcement is available to future handlers, but wallet, payment and Rewards HTTP operations remain unexposed. API-key issuance is internal-only until an administrative authorization flow exists.
