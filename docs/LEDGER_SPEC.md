@@ -129,7 +129,7 @@ The expected projection value is:
 
 `expected_balance = -SUM(ledger_postings.amount)`
 
-A reconciliation job must compare every projection row with the aggregate of its ledger postings, including accounts whose aggregate is zero. The Rewards treasury balance must also reconcile to the sum of remaining funded allocations. Divergence must alert operators and block new grants; automatic balance rewriting is prohibited.
+The Core runs an MPT reconciliation worker at startup and every 60 seconds. It compares every wallet liability projection with the aggregate of its ledger postings, including accounts whose aggregate is zero, and compares the `SYS_REWARD_TREASURY` liability balance with the sum of remaining funded allocations. Each run is persisted with its mismatch count and treasury totals. A singleton health state is updated transactionally. New reward grants take a shared lock on that state and are rejected until a successful reconciliation has completed; an unhealthy run therefore blocks new grants. Reconciliation takes an exclusive lock, so a grant cannot race past a newly detected divergence. Idempotent replays of already committed grants remain readable. Divergence is logged and alerts operators; automatic balance rewriting is prohibited.
 
 ## 9. Immutability and corrections
 
