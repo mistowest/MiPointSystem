@@ -171,8 +171,24 @@ pub async fn apply_wallet_transaction(
     .await?
     .ok_or(WalletTransactionError::LedgerAccountNotFound)?;
 
-    if request.direction == WalletTransactionDirection::Debit && current_balance < request.amount {
-        return Err(WalletTransactionError::InsufficientFunds);
+    if request.direction == WalletTransactionDirection::Debit {
+        let reserved: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(sum(allocation.amount), 0)::bigint
+               FROM wallet_purchase_reservation_buckets AS allocation
+               JOIN wallet_purchase_reservations AS reservation
+                 ON reservation.id = allocation.reservation_id
+              WHERE reservation.wallet_id = $1
+                AND allocation.bucket = $2
+                AND reservation.status = 'pending'
+                AND reservation.expires_at > now()",
+        )
+        .bind(request.wallet_id)
+        .bind(request.bucket.as_str())
+        .fetch_one(&mut *tx)
+        .await?;
+        if current_balance.saturating_sub(reserved) < request.amount {
+            return Err(WalletTransactionError::InsufficientFunds);
+        }
     }
 
     let system_account_code = match request.direction {
@@ -383,7 +399,35 @@ pub async fn apply_wallet_purchase(
         return Err(WalletTransactionError::LedgerAccountNotFound);
     }
 
-    let consumed = allocate_purchase_amount(request.amount, &balances)?;
+    let held: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT allocation.bucket, COALESCE(sum(allocation.amount), 0)::bigint
+           FROM wallet_purchase_reservation_buckets AS allocation
+           JOIN wallet_purchase_reservations AS reservation
+             ON reservation.id = allocation.reservation_id
+          WHERE reservation.wallet_id = $1
+            AND reservation.status = 'pending'
+            AND reservation.expires_at > now()
+          GROUP BY allocation.bucket",
+    )
+    .bind(request.wallet_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut available_balances = balances;
+    for (bucket, reserved) in held {
+        let Some((_, _, balance)) = available_balances
+            .iter_mut()
+            .find(|(candidate, _, _)| candidate == &bucket)
+        else {
+            return Err(WalletTransactionError::LedgerAccountNotFound);
+        };
+        *balance = balance
+            .checked_sub(reserved)
+            .ok_or(WalletTransactionError::InsufficientFunds)?;
+        if *balance < 0 {
+            return Err(WalletTransactionError::InsufficientFunds);
+        }
+    }
+    let consumed = allocate_purchase_amount(request.amount, &available_balances)?;
 
     let redemption_account_id: Uuid =
         sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE code = 'SYS_MPT_REDEMPTION'")
