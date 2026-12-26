@@ -34,10 +34,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut interval = tokio::time::interval(Duration::from_secs(15));
         loop {
             interval.tick().await;
-            match reservations::expire_wallet_purchase_reservations(&reservation_expiry_pool, 250).await {
-                Ok(expired) if expired > 0 => info!(expired, "expired wallet purchase reservations"),
-                Ok(_) => {},
-                Err(expiry_error) => error!(error = %expiry_error, "wallet purchase reservation expiry failed"),
+            match reservations::expire_wallet_purchase_reservations(&reservation_expiry_pool, 250)
+                .await
+            {
+                Ok(expired) if expired > 0 => {
+                    info!(expired, "expired wallet purchase reservations")
+                }
+                Ok(_) => {}
+                Err(expiry_error) => {
+                    error!(error = %expiry_error, "wallet purchase reservation expiry failed")
+                }
             }
         }
     });
