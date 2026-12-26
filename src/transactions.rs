@@ -435,8 +435,14 @@ mod tests {
             .expect("freeze wallet");
 
         for (direction, key) in [
-            (WalletTransactionDirection::Credit, format!("frozen-credit-{suffix}")),
-            (WalletTransactionDirection::Debit, format!("frozen-debit-{suffix}")),
+            (
+                WalletTransactionDirection::Credit,
+                format!("frozen-credit-{suffix}"),
+            ),
+            (
+                WalletTransactionDirection::Debit,
+                format!("frozen-debit-{suffix}"),
+            ),
         ] {
             let frozen_result =
                 apply_wallet_transaction(&pool, make_request(direction, 1, key)).await;
@@ -465,10 +471,13 @@ mod tests {
         // projection and immutable ledger unchanged.
         let overflow_platform = format!("overflow-{}", &suffix[..8]);
         let overflow_external_id = format!("overflow-user-{suffix}");
-        let overflow_wallet =
-            crate::identity::register_verified_identity(&pool, &overflow_platform, &overflow_external_id)
-                .await
-                .expect("provision overflow test wallet");
+        let overflow_wallet = crate::identity::register_verified_identity(
+            &pool,
+            &overflow_platform,
+            &overflow_external_id,
+        )
+        .await
+        .expect("provision overflow test wallet");
         let overflow_scope = format!("overflow-test-{suffix}");
         let max_credit = ApplyWalletTransaction {
             wallet_id: overflow_wallet.wallet_id,
