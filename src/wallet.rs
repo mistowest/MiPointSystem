@@ -219,10 +219,9 @@ mod tests {
             .await
             .expect("read complete wallet projection");
 
-        let scoped_balance =
-            get_wallet_balance_by_identity(&pool, &platform, &external_id)
-                .await
-                .expect("read wallet through platform-bound identity");
+        let scoped_balance = get_wallet_balance_by_identity(&pool, &platform, &external_id)
+            .await
+            .expect("read wallet through platform-bound identity");
         assert_eq!(scoped_balance, balance);
         assert!(matches!(
             get_wallet_balance_by_identity(&pool, &platform, "invalid user id").await,
