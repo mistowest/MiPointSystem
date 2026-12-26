@@ -8,6 +8,7 @@ psql_cmd=(psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1)
 
 "${psql_cmd[@]}" -f "$root/migrations/0001_initial_schema.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0002_ledger_invariants.sql"
+"${psql_cmd[@]}" -f "$root/migrations/0003_reward_mpt_allocations.sql"
 
 user_id="00000000-0000-4000-8000-000000000001"
 wallet_id="00000000-0000-4000-8000-000000000002"
@@ -15,13 +16,20 @@ account_id="00000000-0000-4000-8000-000000000003"
 valid_tx="00000000-0000-4000-8000-000000000010"
 unbalanced_tx="00000000-0000-4000-8000-000000000011"
 empty_tx="00000000-0000-4000-8000-000000000012"
+reward_funding_tx="00000000-0000-4000-8000-000000000020"
+reward_grant_tx="00000000-0000-4000-8000-000000000021"
+reward_allocation_id="00000000-0000-4000-8000-000000000030"
+earned_account_id="00000000-0000-4000-8000-000000000031"
 
 "${psql_cmd[@]}" <<SQL
 INSERT INTO users (id) VALUES ('$user_id');
 INSERT INTO wallets (id, user_id) VALUES ('$wallet_id', '$user_id');
 INSERT INTO ledger_accounts (id, code, name, account_type, owner_wallet_id, bucket)
-VALUES ('$account_id', 'TEST_WALLET_PURCHASED', 'Test purchased wallet liability',
-        'liability', '$wallet_id', 'purchased');
+VALUES
+    ('$account_id', 'TEST_WALLET_PURCHASED', 'Test purchased wallet liability',
+     'liability', '$wallet_id', 'purchased'),
+    ('$earned_account_id', 'TEST_WALLET_EARNED', 'Test earned wallet liability',
+     'liability', '$wallet_id', 'earned');
 
 BEGIN;
 
@@ -35,8 +43,70 @@ VALUES
     ('$valid_tx', (SELECT id FROM ledger_accounts WHERE code = 'SYS_MPT_ISSUANCE'), 100),
     ('$valid_tx', '$account_id', -100);
 INSERT INTO wallet_balances (wallet_id, bucket, account_id, balance)
-VALUES ('$wallet_id', 'purchased', '$account_id', 100);
+VALUES
+    ('$wallet_id', 'purchased', '$account_id', 100),
+    ('$wallet_id', 'earned', '$earned_account_id', 0);
 COMMIT;
+
+-- Fund a 100 MPT allocation and consume 40 MPT through a reward grant.
+BEGIN;
+INSERT INTO ledger_transactions
+    (id, idempotency_scope, idempotency_key, request_hash, transaction_type, description)
+VALUES
+    ('$reward_funding_tx', 'integration:rewards', 'reward-funding',
+     decode(repeat('21', 32), 'hex'), 'reward_funding', 'Fund reward treasury');
+INSERT INTO ledger_postings (transaction_id, account_id, amount)
+VALUES
+    ('$reward_funding_tx', (SELECT id FROM ledger_accounts WHERE code = 'SYS_REWARD_FUNDING'), 100),
+    ('$reward_funding_tx', (SELECT id FROM ledger_accounts WHERE code = 'SYS_REWARD_TREASURY'), -100);
+INSERT INTO reward_mpt_allocations
+    (id, source_type, source_reference, allocated_amount, remaining_amount,
+     consumed_amount, idempotency_scope, idempotency_key)
+VALUES
+    ('$reward_allocation_id', 'sales_share', 'sale:test-100',
+     100, 100, 0, 'integration:rewards', 'allocation:test-100');
+INSERT INTO reward_mpt_allocation_movements
+    (allocation_id, ledger_transaction_id, movement_type, amount)
+VALUES
+    ('$reward_allocation_id', '$reward_funding_tx', 'funding', 100);
+COMMIT;
+
+BEGIN;
+INSERT INTO ledger_transactions
+    (id, idempotency_scope, idempotency_key, request_hash, transaction_type, description)
+VALUES
+    ('$reward_grant_tx', 'integration:rewards', 'reward-grant',
+     decode(repeat('22', 32), 'hex'), 'reward_grant', 'Consume reward allocation');
+INSERT INTO ledger_postings (transaction_id, account_id, amount)
+VALUES
+    ('$reward_grant_tx', (SELECT id FROM ledger_accounts WHERE code = 'SYS_REWARD_TREASURY'), 40),
+    ('$reward_grant_tx', '$earned_account_id', -40);
+UPDATE reward_mpt_allocations
+   SET remaining_amount = 60, consumed_amount = 40
+ WHERE id = '$reward_allocation_id';
+INSERT INTO reward_mpt_allocation_movements
+    (allocation_id, ledger_transaction_id, movement_type, amount)
+VALUES
+    ('$reward_allocation_id', '$reward_grant_tx', 'grant', 40);
+COMMIT;
+
+DO $$
+BEGIN
+    IF (SELECT remaining_amount FROM reward_mpt_allocations
+         WHERE id = '$reward_allocation_id') <> 60 THEN
+        RAISE EXCEPTION 'reward allocation remaining amount did not reconcile';
+    END IF;
+    IF (SELECT consumed_amount FROM reward_mpt_allocations
+         WHERE id = '$reward_allocation_id') <> 40 THEN
+        RAISE EXCEPTION 'reward allocation consumed amount did not reconcile';
+    END IF;
+    IF (SELECT -sum(lp.amount) FROM ledger_postings AS lp
+         JOIN ledger_accounts AS la ON la.id = lp.account_id
+         WHERE la.code = 'SYS_REWARD_TREASURY') <> 60 THEN
+        RAISE EXCEPTION 'reward treasury ledger balance did not reconcile';
+    END IF;
+END;
+$$;
 SQL
 
 expect_failure() {
@@ -103,4 +173,19 @@ UPDATE wallet_balances SET balance = -1
 WHERE wallet_id = '$wallet_id' AND bucket = 'purchased';
 "
 
-echo "All PostgreSQL ledger invariant tests passed."
+expect_failure "change immutable reward allocation identity" -c "
+UPDATE reward_mpt_allocations SET allocated_amount = 101
+WHERE id = '$reward_allocation_id';
+"
+
+expect_failure "delete immutable reward allocation movement" -c "
+DELETE FROM reward_mpt_allocation_movements
+WHERE ledger_transaction_id = '$reward_funding_tx';
+"
+
+expect_failure "reward allocation counter mismatch" -c "
+UPDATE reward_mpt_allocations SET remaining_amount = 59
+WHERE id = '$reward_allocation_id';
+"
+
+echo "All PostgreSQL ledger and reward treasury invariant tests passed."
