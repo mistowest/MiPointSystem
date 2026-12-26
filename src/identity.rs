@@ -330,20 +330,14 @@ mod tests {
              END;
              $function$"
         );
-        sqlx::query(&create_function)
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(&create_function).execute(&pool).await.unwrap();
         let create_trigger = format!(
             "CREATE TRIGGER {trigger_name}
              BEFORE INSERT ON wallet_balances
              FOR EACH ROW EXECUTE FUNCTION {function_name}('{}')",
             rollback_external_id
         );
-        sqlx::query(&create_trigger)
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(&create_trigger).execute(&pool).await.unwrap();
 
         let users_before: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
             .fetch_one(&pool)
@@ -373,15 +367,9 @@ mod tests {
         assert_eq!(rolled_back_identity_count, 0);
 
         let drop_trigger = format!("DROP TRIGGER {trigger_name} ON wallet_balances");
-        sqlx::query(&drop_trigger)
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(&drop_trigger).execute(&pool).await.unwrap();
         let drop_function = format!("DROP FUNCTION {function_name}()");
-        sqlx::query(&drop_function)
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(&drop_function).execute(&pool).await.unwrap();
 
         pool.close().await;
     }
