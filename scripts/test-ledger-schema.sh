@@ -18,6 +18,7 @@ unbalanced_tx="00000000-0000-4000-8000-000000000011"
 empty_tx="00000000-0000-4000-8000-000000000012"
 reward_funding_tx="00000000-0000-4000-8000-000000000020"
 reward_grant_tx="00000000-0000-4000-8000-000000000021"
+invalid_reward_grant_tx="00000000-0000-4000-8000-000000000022"
 reward_allocation_id="00000000-0000-4000-8000-000000000030"
 earned_account_id="00000000-0000-4000-8000-000000000031"
 
@@ -186,6 +187,24 @@ WHERE ledger_transaction_id = '$reward_funding_tx';
 expect_failure "reward allocation counter mismatch" -c "
 UPDATE reward_mpt_allocations SET remaining_amount = 59
 WHERE id = '$reward_allocation_id';
+"
+
+expect_failure "reward grant with non-earned counter-account" -c "
+BEGIN;
+INSERT INTO ledger_transactions
+    (id, idempotency_scope, idempotency_key, request_hash, transaction_type, description)
+VALUES
+    ('$invalid_reward_grant_tx', 'integration:rewards', 'invalid-reward-grant',
+     decode(repeat('23', 32), 'hex'), 'reward_grant', 'Must fail');
+INSERT INTO ledger_postings (transaction_id, account_id, amount)
+VALUES
+    ('$invalid_reward_grant_tx', (SELECT id FROM ledger_accounts WHERE code = 'SYS_REWARD_TREASURY'), 10),
+    ('$invalid_reward_grant_tx', (SELECT id FROM ledger_accounts WHERE code = 'SYS_REWARD_FUNDING'), -10);
+INSERT INTO reward_mpt_allocation_movements
+    (allocation_id, ledger_transaction_id, movement_type, amount)
+VALUES
+    ('$reward_allocation_id', '$invalid_reward_grant_tx', 'grant', 10);
+COMMIT;
 "
 
 echo "All PostgreSQL ledger and reward treasury invariant tests passed."
