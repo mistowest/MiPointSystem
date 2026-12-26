@@ -78,6 +78,8 @@ pub enum WalletTransactionError {
     WalletNotFound,
     #[error("wallet is not active")]
     WalletInactive,
+    #[error("wallet owner is not active")]
+    UserUnavailable,
     #[error("wallet has insufficient funds in the selected bucket")]
     InsufficientFunds,
     #[error("idempotency key was already used for a different request")]
@@ -129,16 +131,25 @@ pub async fn apply_wallet_transaction(
         return Ok(receipt(&request, transaction_id, true));
     }
 
-    let wallet_status: Option<String> =
-        sqlx::query_scalar("SELECT status FROM wallets WHERE id = $1 FOR UPDATE")
-            .bind(request.wallet_id)
-            .fetch_optional(&mut *tx)
-            .await?;
+    let wallet_status: Option<(String, String)> = sqlx::query_as(
+        "SELECT w.status, u.status
+           FROM wallets AS w
+           JOIN users AS u ON u.id = w.user_id
+          WHERE w.id = $1
+          FOR UPDATE OF w, u",
+    )
+    .bind(request.wallet_id)
+    .fetch_optional(&mut *tx)
+    .await?;
 
-    match wallet_status.as_deref() {
-        None => return Err(WalletTransactionError::WalletNotFound),
-        Some("active") => {}
-        Some(_) => return Err(WalletTransactionError::WalletInactive),
+    let (wallet_status, user_status) =
+        wallet_status.ok_or(WalletTransactionError::WalletNotFound)?;
+
+    if wallet_status != "active" {
+        return Err(WalletTransactionError::WalletInactive);
+    }
+    if user_status != "active" {
+        return Err(WalletTransactionError::UserUnavailable);
     }
 
     let (wallet_account_id, current_balance): (Uuid, i64) = sqlx::query_as(
@@ -351,6 +362,23 @@ mod tests {
         assert!(matches!(
             insufficient,
             Err(WalletTransactionError::InsufficientFunds)
+        ));
+
+        sqlx::query("UPDATE users SET status = 'suspended' WHERE id = $1")
+            .bind(provisioned.user_id)
+            .execute(&pool)
+            .await
+            .expect("suspend wallet owner");
+
+        let suspended_credit = make_request(
+            WalletTransactionDirection::Credit,
+            10,
+            format!("suspended-{suffix}"),
+        );
+        let unavailable = apply_wallet_transaction(&pool, suspended_credit).await;
+        assert!(matches!(
+            unavailable,
+            Err(WalletTransactionError::UserUnavailable)
         ));
 
         let balance: i64 = sqlx::query_scalar(
