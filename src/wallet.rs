@@ -73,12 +73,11 @@ pub async fn get_wallet_balance(
     pool: &PgPool,
     wallet_id: Uuid,
 ) -> Result<WalletBalance, WalletQueryError> {
-    let wallet_status: String =
-        sqlx::query_scalar("SELECT status FROM wallets WHERE id = $1")
-            .bind(wallet_id)
-            .fetch_optional(pool)
-            .await?
-            .ok_or(WalletQueryError::WalletNotFound)?;
+    let wallet_status: String = sqlx::query_scalar("SELECT status FROM wallets WHERE id = $1")
+        .bind(wallet_id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or(WalletQueryError::WalletNotFound)?;
 
     let rows: Vec<(String, i64)> = sqlx::query_as(
         "SELECT bucket, balance
@@ -106,8 +105,7 @@ pub async fn get_wallet_balance(
         }
     }
 
-    let (Some(purchased), Some(earned), Some(promotional)) =
-        (purchased, earned, promotional)
+    let (Some(purchased), Some(earned), Some(promotional)) = (purchased, earned, promotional)
     else {
         return Err(WalletQueryError::InvalidProjection);
     };
