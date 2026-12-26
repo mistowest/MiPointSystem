@@ -58,10 +58,7 @@ impl AuthenticatedIntegration {
         self.scopes.contains(&required)
     }
 
-    pub fn require_scope(
-        &self,
-        required: IntegrationScope,
-    ) -> Result<(), IntegrationAuthError> {
+    pub fn require_scope(&self, required: IntegrationScope) -> Result<(), IntegrationAuthError> {
         if self.has_scope(required) {
             Ok(())
         } else {
@@ -115,13 +112,8 @@ pub async fn create_integration(
     .fetch_one(&mut *tx)
     .await?;
 
-    let receipt = insert_api_key(
-        &mut tx,
-        integration_id,
-        &request.scopes,
-        request.expires_at,
-    )
-    .await?;
+    let receipt =
+        insert_api_key(&mut tx, integration_id, &request.scopes, request.expires_at).await?;
 
     tx.commit().await?;
     Ok(receipt)
@@ -300,16 +292,13 @@ mod tests {
     #[test]
     fn scopes_are_required_and_unique() {
         assert!(validate_scopes(&[]).is_err());
-        assert!(validate_scopes(&[
-            IntegrationScope::WalletRead,
-            IntegrationScope::WalletRead
-        ])
-        .is_err());
-        assert!(validate_scopes(&[
-            IntegrationScope::IdentityRead,
-            IntegrationScope::WalletRead
-        ])
-        .is_ok());
+        assert!(
+            validate_scopes(&[IntegrationScope::WalletRead, IntegrationScope::WalletRead]).is_err()
+        );
+        assert!(
+            validate_scopes(&[IntegrationScope::IdentityRead, IntegrationScope::WalletRead])
+                .is_ok()
+        );
     }
 
     #[tokio::test]
@@ -324,10 +313,7 @@ mod tests {
             &pool,
             CreateIntegration {
                 name: "Test integration".to_owned(),
-                scopes: vec![
-                    IntegrationScope::IdentityRead,
-                    IntegrationScope::WalletRead,
-                ],
+                scopes: vec![IntegrationScope::IdentityRead, IntegrationScope::WalletRead],
                 expires_at: None,
             },
         )
@@ -341,7 +327,11 @@ mod tests {
         assert_eq!(authenticated.name, "Test integration");
         assert!(authenticated.has_scope(IntegrationScope::WalletRead));
         assert!(!authenticated.has_scope(IntegrationScope::WalletWrite));
-        assert!(authenticated.require_scope(IntegrationScope::WalletRead).is_ok());
+        assert!(
+            authenticated
+                .require_scope(IntegrationScope::WalletRead)
+                .is_ok()
+        );
         assert!(matches!(
             authenticated.require_scope(IntegrationScope::WalletWrite),
             Err(IntegrationAuthError::InsufficientScope)
