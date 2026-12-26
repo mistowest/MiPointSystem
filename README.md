@@ -17,12 +17,13 @@ MiPointSystem is the source of truth for identities, wallets, accounting, paymen
 - Funded Rewards service foundation: atomic sales-share allocation funding and idempotent earned-bucket grants backed by finite treasury capacity.
 - Periodic MPT reconciliation of wallet projections and funded treasury allocations; new grants fail closed when reconciliation is unhealthy.
 - Scoped integration bearer keys stored as SHA-256 hashes, with immediate revocation and protected `/v1/integration` and `wallet:read` endpoints.
-- Wallet reads are bound to the integration's configured platform; an integration cannot query identities from another platform.
+- Wallet reads and purchase debits are bound to the integration's configured platform; an integration cannot query or mutate identities from another platform.
+- Wallet purchase debits are atomic, idempotent and consume promotional, earned, then purchased MPT.
 - PostgreSQL integration harness for core ledger invariants.
 - Non-root Docker runtime with an HTTP readiness healthcheck.
 - Docker image and Compose deployment baseline.
 
-No balance mutation, payment, reward or store HTTP endpoint is exposed yet. The internal Rust wallet and Rewards services are being built before any financial route is exposed; extraordinary Rewards funding remains disabled until administrative authorization is implemented.
+The scoped `POST /v1/wallet/purchases` endpoint is available to integrations with `wallet:write`. It atomically debits a purchase using promotional, earned, then purchased balances. Payment, generic balance mutation, and store/catalog endpoints are not exposed; extraordinary Rewards funding remains disabled until administrative authorization is implemented.
 
 ## Ledger design
 
@@ -62,6 +63,7 @@ The service applies pending SQLx migrations on startup.
 - `GET http://localhost:3000/v1/integration` (Bearer token required)
 - `GET http://localhost:3000/v1/wallet?external_user_id=<platform-user-id>` (`wallet:read` scope required)
 - `GET http://localhost:3000/v1/wallet/history?external_user_id=<platform-user-id>&limit=20` (`wallet:read` scope required)
+- `POST http://localhost:3000/v1/wallet/purchases` (`wallet:write` scope required; requires `external_user_id`, positive integer `amount`, `description`, and `idempotency_key` in JSON)
 
 ## Run with Docker Compose
 
