@@ -133,4 +133,45 @@ mod tests {
         let total = i128::from(i64::MAX) + i128::from(i64::MAX) + i128::from(i64::MAX);
         assert_eq!(total, i128::from(i64::MAX) * 3);
     }
+
+    #[tokio::test]
+    async fn wallet_queries_resolve_verified_identity_and_all_buckets() {
+        let Ok(database_url) = std::env::var("TEST_DATABASE_URL") else {
+            return;
+        };
+
+        let pool = PgPool::connect(&database_url)
+            .await
+            .expect("connect to integration database");
+        let suffix = Uuid::new_v4().simple().to_string();
+        let platform = format!("wallet-test-{}", &suffix[..8]);
+        let external_id = format!("wallet-user-{suffix}");
+
+        let provisioned =
+            crate::identity::register_verified_identity(&pool, &platform, &external_id)
+                .await
+                .expect("provision test wallet");
+
+        let reference = get_wallet_by_identity(&pool, &platform, &external_id)
+            .await
+            .expect("resolve active verified identity");
+        assert_eq!(reference.user_id, provisioned.user_id);
+        assert_eq!(reference.wallet_id, provisioned.wallet_id);
+        assert_eq!(reference.wallet_status, "active");
+
+        let balance = get_wallet_balance(&pool, reference.wallet_id)
+            .await
+            .expect("read complete wallet projection");
+        assert_eq!(balance.purchased, 0);
+        assert_eq!(balance.earned, 0);
+        assert_eq!(balance.promotional, 0);
+        assert_eq!(balance.total, 0);
+        assert_eq!(balance.wallet_status, "active");
+
+        let missing = get_wallet_by_identity(&pool, &platform, "unknown-external-user").await;
+        assert!(matches!(missing, Err(WalletQueryError::WalletNotFound)));
+
+        pool.close().await;
+    }
+
 }
