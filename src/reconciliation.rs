@@ -27,6 +27,21 @@ pub enum ReconciliationError {
 pub async fn reconcile_mpt_ledger(
     pool: &PgPool,
 ) -> Result<MptReconciliationReport, ReconciliationError> {
+    // Fail closed before inspecting data. If any query below fails, the
+    // committed unhealthy state remains in place and new grants stay blocked.
+    let mut state_tx = pool.begin().await?;
+    sqlx::query("SELECT id FROM mpt_reconciliation_state WHERE id = 1 FOR UPDATE")
+        .fetch_one(&mut *state_tx)
+        .await?;
+    sqlx::query(
+        "UPDATE mpt_reconciliation_state
+            SET healthy = false, updated_at = now()
+          WHERE id = 1",
+    )
+    .execute(&mut *state_tx)
+    .await?;
+    state_tx.commit().await?;
+
     let mut tx = pool.begin().await?;
 
     // Serialize reconciliation runs and coordinate with reward grants, which
@@ -67,11 +82,6 @@ pub async fn reconcile_mpt_ledger(
                            SELECT 1 FROM ledger_accounts AS la
                             WHERE la.owner_wallet_id = w.id
                               AND la.bucket = expected.bucket
-                       )
-                    OR NOT EXISTS (
-                           SELECT 1 FROM wallet_balances AS wb
-                            WHERE wb.wallet_id = w.id
-                              AND wb.bucket = expected.bucket
                        )
             )",
     )
