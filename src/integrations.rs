@@ -38,7 +38,7 @@ pub struct CreateIntegration {
 }
 
 /// Returned once when an integration API key is issued. The token is never stored.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct IntegrationApiKeyReceipt {
     pub integration_id: Uuid,
     pub key_id: Uuid,
