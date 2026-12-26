@@ -153,9 +153,7 @@ pub async fn apply_wallet_transaction(
     .await?
     .ok_or(WalletTransactionError::LedgerAccountNotFound)?;
 
-    if request.direction == WalletTransactionDirection::Debit
-        && current_balance < request.amount
-    {
+    if request.direction == WalletTransactionDirection::Debit && current_balance < request.amount {
         return Err(WalletTransactionError::InsufficientFunds);
     }
 
