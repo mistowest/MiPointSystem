@@ -1,3 +1,4 @@
+use chrono::{DateTime, Utc};
 use axum::{
     Json, Router,
     body::Body,
@@ -15,7 +16,12 @@ use uuid::Uuid;
 use crate::integrations::{
     AuthenticatedIntegration, IntegrationAuthError, IntegrationScope, authenticate_integration,
 };
-use crate::wallet::{WalletQueryError, get_wallet_balance_by_identity};
+use crate::history::{
+    TransactionCursor, WalletHistoryError, get_wallet_transaction_history,
+};
+use crate::wallet::{
+    WalletQueryError, get_wallet_balance_by_identity, get_wallet_by_identity,
+};
 
 #[derive(Clone)]
 struct AppState {
@@ -47,6 +53,17 @@ struct WalletLookupQuery {
     external_user_id: String,
 }
 
+#[derive(Deserialize)]
+struct WalletHistoryQuery {
+    external_user_id: String,
+    limit: Option<i64>,
+    transaction_type: Option<String>,
+    from: Option<DateTime<Utc>>,
+    until: Option<DateTime<Utc>>,
+    before_created_at: Option<DateTime<Utc>>,
+    before_transaction_id: Option<Uuid>,
+}
+
 #[derive(Serialize)]
 struct WalletResponse {
     status: String,
@@ -61,11 +78,33 @@ struct ApiErrorResponse {
     error: &'static str,
 }
 
+#[derive(Serialize)]
+struct WalletHistoryItemResponse {
+    transaction_id: Uuid,
+    transaction_type: String,
+    description: String,
+    occurred_at: DateTime<Utc>,
+    amount: String,
+}
+
+#[derive(Serialize)]
+struct WalletHistoryCursorResponse {
+    created_at: DateTime<Utc>,
+    transaction_id: Uuid,
+}
+
+#[derive(Serialize)]
+struct WalletHistoryResponse {
+    items: Vec<WalletHistoryItemResponse>,
+    next_cursor: Option<WalletHistoryCursorResponse>,
+}
+
 pub fn router(pool: PgPool) -> Router {
     let state = AppState { db: pool.clone() };
     let protected_api = Router::new()
         .route("/integration", get(current_integration))
         .route("/wallet", get(current_wallet))
+        .route("/wallet/history", get(wallet_history))
         .route_layer(middleware::from_fn_with_state(pool, authenticate_request));
 
     Router::new()
@@ -192,6 +231,106 @@ async fn current_wallet(
 fn api_error(status: StatusCode, error: &'static str) -> (StatusCode, Json<ApiErrorResponse>) {
     (status, Json(ApiErrorResponse { error }))
 }
+async fn wallet_history(
+    State(state): State<AppState>,
+    Extension(integration): Extension<AuthenticatedIntegration>,
+    Query(query): Query<WalletHistoryQuery>,
+) -> Result<Json<WalletHistoryResponse>, (StatusCode, Json<ApiErrorResponse>)> {
+    if integration
+        .require_scope(IntegrationScope::WalletRead)
+        .is_err()
+    {
+        return Err(api_error(StatusCode::FORBIDDEN, "insufficient_scope"));
+    }
+
+    let Some(platform) = integration.platform.as_deref() else {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "integration_platform_not_configured",
+        ));
+    };
+
+    if let (Some(from), Some(until)) = (&query.from, &query.until) {
+        if from >= until {
+            return Err(api_error(StatusCode::BAD_REQUEST, "invalid_time_range"));
+        }
+    }
+    if query
+        .transaction_type
+        .as_deref()
+        .is_some_and(|value| value.trim().is_empty() || value.len() > 64)
+    {
+        return Err(api_error(StatusCode::BAD_REQUEST, "invalid_transaction_type"));
+    }
+
+    let before = match (query.before_created_at, query.before_transaction_id) {
+        (Some(created_at), Some(transaction_id)) => Some(TransactionCursor {
+            created_at,
+            transaction_id,
+        }),
+        (None, None) => None,
+        _ => return Err(api_error(StatusCode::BAD_REQUEST, "invalid_cursor")),
+    };
+
+    let wallet = match
+        get_wallet_by_identity(&state.db, platform, &query.external_user_id).await
+    {
+        Ok(wallet) => wallet,
+        Err(WalletQueryError::InvalidExternalUserId) => {
+            return Err(api_error(StatusCode::BAD_REQUEST, "invalid_external_user_id"));
+        }
+        Err(WalletQueryError::WalletNotFound) => {
+            return Err(api_error(StatusCode::NOT_FOUND, "wallet_not_found"));
+        }
+        Err(error) => {
+            tracing::error!(%error, "wallet history identity lookup failed");
+            return Err(api_error(StatusCode::SERVICE_UNAVAILABLE, "wallet_unavailable"));
+        }
+    };
+
+    let history = match get_wallet_transaction_history(
+        &state.db,
+        wallet.wallet_id,
+        before,
+        query.limit.unwrap_or(20),
+        query.transaction_type.as_deref().map(str::trim),
+        query.from,
+        query.until,
+    )
+    .await
+    {
+        Ok(history) => history,
+        Err(WalletHistoryError::WalletNotFound) => {
+            return Err(api_error(StatusCode::NOT_FOUND, "wallet_not_found"));
+        }
+        Err(WalletHistoryError::InvalidLimit) => {
+            return Err(api_error(StatusCode::BAD_REQUEST, "invalid_limit"));
+        }
+        Err(error) => {
+            tracing::error!(%error, "wallet transaction history query failed");
+            return Err(api_error(StatusCode::SERVICE_UNAVAILABLE, "history_unavailable"));
+        }
+    };
+
+    Ok(Json(WalletHistoryResponse {
+        items: history
+            .items
+            .into_iter()
+            .map(|item| WalletHistoryItemResponse {
+                transaction_id: item.transaction_id,
+                transaction_type: item.transaction_type,
+                description: item.description,
+                occurred_at: item.occurred_at,
+                amount: item.amount.to_string(),
+            })
+            .collect(),
+        next_cursor: history.next_cursor.map(|cursor| WalletHistoryCursorResponse {
+            created_at: cursor.created_at,
+            transaction_id: cursor.transaction_id,
+        }),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
