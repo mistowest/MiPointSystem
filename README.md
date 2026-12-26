@@ -16,7 +16,8 @@ MiPointSystem is the source of truth for identities, wallets, accounting, paymen
 - Ledger hardening migration: balanced transactions, append-only history, scoped idempotency and wallet projections linked to provenance accounts.
 - Funded Rewards service foundation: atomic sales-share allocation funding and idempotent earned-bucket grants backed by finite treasury capacity.
 - Periodic MPT reconciliation of wallet projections and funded treasury allocations; new grants fail closed when reconciliation is unhealthy.
-- Scoped integration bearer keys stored as SHA-256 hashes, with immediate revocation and a protected `/v1/integration` identity endpoint.
+- Scoped integration bearer keys stored as SHA-256 hashes, with immediate revocation and protected `/v1/integration` and `wallet:read` endpoints.
+- Wallet reads are bound to the integration's configured platform; an integration cannot query identities from another platform.
 - PostgreSQL integration harness for core ledger invariants.
 - Non-root Docker runtime with an HTTP readiness healthcheck.
 - Docker image and Compose deployment baseline.
@@ -58,6 +59,8 @@ The service applies pending SQLx migrations on startup.
 
 - `GET http://localhost:3000/health`
 - `GET http://localhost:3000/ready`
+- `GET http://localhost:3000/v1/integration` (Bearer token required)
+- `GET http://localhost:3000/v1/wallet?external_user_id=<platform-user-id>` (`wallet:read` scope required)
 
 ## Run with Docker Compose
 

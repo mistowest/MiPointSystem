@@ -1,20 +1,21 @@
 use axum::{
     Json, Router,
     body::Body,
-    extract::{Extension, State},
+    extract::{Extension, Query, State},
     http::{Request, StatusCode, header::AUTHORIZATION},
     middleware::{self, Next},
     response::Response,
     routing::get,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
 use crate::integrations::{
-    AuthenticatedIntegration, IntegrationAuthError, authenticate_integration,
+    AuthenticatedIntegration, IntegrationAuthError, IntegrationScope, authenticate_integration,
 };
+use crate::wallet::{WalletQueryError, get_wallet_balance_by_identity};
 
 #[derive(Clone)]
 struct AppState {
@@ -37,13 +38,34 @@ struct ReadinessResponse {
 struct IntegrationResponse {
     integration_id: Uuid,
     name: String,
+    platform: Option<String>,
     scopes: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct WalletLookupQuery {
+    external_user_id: String,
+}
+
+#[derive(Serialize)]
+struct WalletResponse {
+    status: String,
+    purchased: String,
+    earned: String,
+    promotional: String,
+    total: String,
+}
+
+#[derive(Serialize)]
+struct ApiErrorResponse {
+    error: &'static str,
 }
 
 pub fn router(pool: PgPool) -> Router {
     let state = AppState { db: pool.clone() };
     let protected_api = Router::new()
         .route("/integration", get(current_integration))
+        .route("/wallet", get(current_wallet))
         .route_layer(middleware::from_fn_with_state(pool, authenticate_request));
 
     Router::new()
@@ -114,6 +136,7 @@ async fn current_integration(
     Json(IntegrationResponse {
         integration_id: integration.integration_id,
         name: integration.name,
+        platform: integration.platform,
         scopes: integration
             .scopes
             .iter()
@@ -122,9 +145,57 @@ async fn current_integration(
     })
 }
 
+async fn current_wallet(
+    State(state): State<AppState>,
+    Extension(integration): Extension<AuthenticatedIntegration>,
+    Query(query): Query<WalletLookupQuery>,
+) -> Result<Json<WalletResponse>, (StatusCode, Json<ApiErrorResponse>)> {
+    if integration
+        .require_scope(IntegrationScope::WalletRead)
+        .is_err()
+    {
+        return Err(api_error(StatusCode::FORBIDDEN, "insufficient_scope"));
+    }
+
+    let Some(platform) = integration.platform.as_deref() else {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "integration_platform_not_configured",
+        ));
+    };
+
+    match get_wallet_balance_by_identity(&state.db, platform, &query.external_user_id).await {
+        Ok(balance) => Ok(Json(WalletResponse {
+            status: balance.wallet_status,
+            purchased: balance.purchased.to_string(),
+            earned: balance.earned.to_string(),
+            promotional: balance.promotional.to_string(),
+            total: balance.total.to_string(),
+        })),
+        Err(WalletQueryError::InvalidExternalUserId) => Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_external_user_id",
+        )),
+        Err(WalletQueryError::WalletNotFound) => {
+            Err(api_error(StatusCode::NOT_FOUND, "wallet_not_found"))
+        }
+        Err(error) => {
+            tracing::error!(%error, "wallet balance query failed");
+            Err(api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "wallet_unavailable",
+            ))
+        }
+    }
+}
+
+fn api_error(status: StatusCode, error: &'static str) -> (StatusCode, Json<ApiErrorResponse>) {
+    (status, Json(ApiErrorResponse { error }))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::identity::register_verified_identity;
     use crate::integrations::{CreateIntegration, IntegrationScope, create_integration};
     use tower::ServiceExt;
 
@@ -140,7 +211,8 @@ mod tests {
             &pool,
             CreateIntegration {
                 name: "HTTP test integration".to_owned(),
-                scopes: vec![IntegrationScope::IdentityRead],
+                platform: "http-test".to_owned(),
+                scopes: vec![IntegrationScope::IdentityRead, IntegrationScope::WalletRead],
                 expires_at: None,
             },
         )
@@ -161,6 +233,7 @@ mod tests {
         assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
 
         let authenticated = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .uri("/v1/integration")
@@ -171,6 +244,65 @@ mod tests {
             .await
             .expect("execute authenticated request");
         assert_eq!(authenticated.status(), StatusCode::OK);
+
+        let external_user_id = format!("http-user-{}", Uuid::new_v4());
+        register_verified_identity(&pool, "http-test", &external_user_id)
+            .await
+            .expect("register platform-bound wallet identity");
+        let wallet_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/v1/wallet?external_user_id={external_user_id}"))
+                    .header(AUTHORIZATION, format!("Bearer {}", receipt.token))
+                    .body(Body::empty())
+                    .expect("build wallet request"),
+            )
+            .await
+            .expect("execute wallet request");
+        assert_eq!(wallet_response.status(), StatusCode::OK);
+
+        let no_wallet_scope = create_integration(
+            &pool,
+            CreateIntegration {
+                name: "Read-only identity integration".to_owned(),
+                platform: "http-test".to_owned(),
+                scopes: vec![IntegrationScope::IdentityRead],
+                expires_at: None,
+            },
+        )
+        .await
+        .expect("create integration without wallet scope");
+        let forbidden = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/v1/wallet?external_user_id={external_user_id}"))
+                    .header(AUTHORIZATION, format!("Bearer {}", no_wallet_scope.token))
+                    .body(Body::empty())
+                    .expect("build insufficient-scope request"),
+            )
+            .await
+            .expect("execute insufficient-scope request");
+        assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+
+        let other_platform_user_id = format!("other-user-{}", Uuid::new_v4());
+        register_verified_identity(&pool, "other-platform", &other_platform_user_id)
+            .await
+            .expect("register identity on another platform");
+        let cross_platform = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/v1/wallet?external_user_id={other_platform_user_id}"
+                    ))
+                    .header(AUTHORIZATION, format!("Bearer {}", receipt.token))
+                    .body(Body::empty())
+                    .expect("build cross-platform request"),
+            )
+            .await
+            .expect("execute cross-platform request");
+        assert_eq!(cross_platform.status(), StatusCode::NOT_FOUND);
 
         pool.close().await;
     }

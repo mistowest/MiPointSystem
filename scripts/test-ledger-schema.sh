@@ -12,6 +12,7 @@ psql_cmd=(psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1)
 "${psql_cmd[@]}" -f "$root/migrations/0004_funded_earned_credit_guard.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0005_mpt_reconciliation.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0006_integration_authentication.sql"
+"${psql_cmd[@]}" -f "$root/migrations/0007_integration_platform_binding.sql"
 
 user_id="00000000-0000-4000-8000-000000000001"
 wallet_id="00000000-0000-4000-8000-000000000002"
@@ -33,8 +34,8 @@ integration_key_id="00000000-0000-4000-8000-000000000041"
 "${psql_cmd[@]}" <<SQL
 INSERT INTO users (id) VALUES ('$user_id');
 INSERT INTO wallets (id, user_id) VALUES ('$wallet_id', '$user_id');
-INSERT INTO integration_clients (id, name)
-VALUES ('$integration_client_id', 'Schema test integration');
+INSERT INTO integration_clients (id, name, platform)
+VALUES ('$integration_client_id', 'Schema test integration', 'schema-test');
 INSERT INTO integration_api_keys (id, integration_id, secret_hash, scopes)
 VALUES (
     '$integration_key_id',
@@ -259,6 +260,11 @@ WHERE id = '$integration_key_id';
 
 expect_failure "delete immutable integration API key" -c "
 DELETE FROM integration_api_keys WHERE id = '$integration_key_id';
+"
+
+expect_failure "change immutable integration platform binding" -c "
+UPDATE integration_clients SET platform = 'other-platform'
+WHERE id = '$integration_client_id';
 "
 
 expect_failure "delete integration client with retained key history" -c "

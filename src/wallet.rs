@@ -26,6 +26,8 @@ pub struct WalletBalance {
 pub enum WalletQueryError {
     #[error("no active, verified wallet identity was found")]
     WalletNotFound,
+    #[error("external user ID must contain 1-128 non-whitespace characters")]
+    InvalidExternalUserId,
     #[error("wallet projection is incomplete or contains an unknown bucket")]
     InvalidProjection,
     #[error(transparent)]
@@ -65,6 +67,58 @@ pub async fn get_wallet_by_identity(
         user_id: wallet.0,
         wallet_id: wallet.1,
         wallet_status: wallet.2,
+    })
+}
+
+/// Resolve and read a wallet in one database snapshot using the integration's platform.
+pub async fn get_wallet_balance_by_identity(
+    pool: &PgPool,
+    platform: &str,
+    external_user_id: &str,
+) -> Result<WalletBalance, WalletQueryError> {
+    let normalized_platform = platform.trim().to_ascii_lowercase();
+    if external_user_id.is_empty()
+        || external_user_id.len() > 128
+        || external_user_id.chars().any(char::is_whitespace)
+    {
+        return Err(WalletQueryError::InvalidExternalUserId);
+    }
+
+    let row = sqlx::query_as::<_, (Uuid, String, Option<i64>, Option<i64>, Option<i64>)>(
+        "SELECT w.id,
+                w.status,
+                max(wb.balance) FILTER (WHERE wb.bucket = 'purchased'),
+                max(wb.balance) FILTER (WHERE wb.bucket = 'earned'),
+                max(wb.balance) FILTER (WHERE wb.bucket = 'promotional')
+           FROM platform_identities AS i
+           JOIN users AS u ON u.id = i.user_id
+           JOIN wallets AS w ON w.user_id = u.id
+           LEFT JOIN wallet_balances AS wb ON wb.wallet_id = w.id
+          WHERE i.platform = $1
+            AND i.external_user_id = $2
+            AND i.status = 'active'
+            AND i.verified_at IS NOT NULL
+            AND u.status = 'active'
+          GROUP BY w.id, w.status",
+    )
+    .bind(&normalized_platform)
+    .bind(external_user_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(WalletQueryError::WalletNotFound)?;
+
+    let (Some(purchased), Some(earned), Some(promotional)) = (row.2, row.3, row.4) else {
+        return Err(WalletQueryError::InvalidProjection);
+    };
+    let total = i128::from(purchased) + i128::from(earned) + i128::from(promotional);
+
+    Ok(WalletBalance {
+        wallet_id: row.0,
+        wallet_status: row.1,
+        purchased,
+        earned,
+        promotional,
+        total,
     })
 }
 
@@ -164,6 +218,15 @@ mod tests {
         let balance = get_wallet_balance(&pool, reference.wallet_id)
             .await
             .expect("read complete wallet projection");
+
+        let scoped_balance = get_wallet_balance_by_identity(&pool, &platform, &external_id)
+            .await
+            .expect("read wallet through platform-bound identity");
+        assert_eq!(scoped_balance, balance);
+        assert!(matches!(
+            get_wallet_balance_by_identity(&pool, &platform, "invalid user id").await,
+            Err(WalletQueryError::InvalidExternalUserId)
+        ));
         assert_eq!(balance.purchased, 0);
         assert_eq!(balance.earned, 0);
         assert_eq!(balance.promotional, 0);
