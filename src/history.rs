@@ -154,13 +154,9 @@ mod tests {
         let suffix = Uuid::new_v4().simple().to_string();
         let platform = format!("history-test-{}", &suffix[..8]);
         let external_id = format!("history-user-{suffix}");
-        let account = crate::identity::register_verified_identity(
-            &pool,
-            &platform,
-            &external_id,
-        )
-        .await
-        .expect("provision test wallet");
+        let account = crate::identity::register_verified_identity(&pool, &platform, &external_id)
+            .await
+            .expect("provision test wallet");
 
         let wallet_account: Uuid = sqlx::query_scalar(
             "SELECT account_id FROM wallet_balances WHERE wallet_id = $1 AND bucket = 'purchased'",
@@ -211,21 +207,28 @@ mod tests {
             .execute(&mut *tx)
             .await
             .expect("insert balanced postings");
-            tx.commit().await.expect("commit balanced ledger transaction");
+            tx.commit()
+                .await
+                .expect("commit balanced ledger transaction");
         }
 
-        let first_page = get_wallet_transaction_history(
-            &pool, account.wallet_id, None, 2, None, None, None,
-        )
-        .await
-        .expect("read first history page");
+        let first_page =
+            get_wallet_transaction_history(&pool, account.wallet_id, None, 2, None, None, None)
+                .await
+                .expect("read first history page");
         assert_eq!(first_page.items.len(), 2);
         assert_eq!(first_page.items[0].transaction_type, "reward");
         assert_eq!(first_page.items[0].amount, 5);
         assert!(first_page.next_cursor.is_some());
 
         let second_page = get_wallet_transaction_history(
-            &pool, account.wallet_id, first_page.next_cursor, 2, None, None, None,
+            &pool,
+            account.wallet_id,
+            first_page.next_cursor,
+            2,
+            None,
+            None,
+            None,
         )
         .await
         .expect("read second history page");
@@ -235,7 +238,13 @@ mod tests {
         assert!(second_page.next_cursor.is_none());
 
         let filtered = get_wallet_transaction_history(
-            &pool, account.wallet_id, None, 10, Some("spend"), None, None,
+            &pool,
+            account.wallet_id,
+            None,
+            10,
+            Some("spend"),
+            None,
+            None,
         )
         .await
         .expect("filter transaction type");
