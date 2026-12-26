@@ -525,3 +525,165 @@ fn allocate(
     }
     Ok(allocation)
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::identity::register_verified_identity;
+    use crate::integrations::{CreateIntegration, IntegrationScope, create_integration};
+    use crate::transactions::{
+        ApplyWalletTransaction, WalletBucket, WalletTransactionDirection,
+        WalletTransactionError, apply_wallet_transaction,
+    };
+
+    #[tokio::test]
+    async fn reservation_holds_funds_until_commit_or_release_and_replays_safely() {
+        let Ok(database_url) = std::env::var("TEST_DATABASE_URL") else {
+            return;
+        };
+        let pool = PgPool::connect(&database_url)
+            .await
+            .expect("connect database");
+        let suffix = Uuid::new_v4().simple().to_string();
+        let platform = format!("reserve-{}", &suffix[..8]);
+        let external_user_id = format!("reserve-user-{suffix}");
+        let wallet = register_verified_identity(&pool, &platform, &external_user_id)
+            .await
+            .expect("register reservation wallet");
+        let integration = create_integration(
+            &pool,
+            CreateIntegration {
+                name: "Reservation test integration".to_owned(),
+                platform,
+                scopes: vec![IntegrationScope::WalletWrite],
+                expires_at: None,
+            },
+        )
+        .await
+        .expect("create reservation integration");
+
+        apply_wallet_transaction(
+            &pool,
+            ApplyWalletTransaction {
+                wallet_id: wallet.wallet_id,
+                bucket: WalletBucket::Purchased,
+                direction: WalletTransactionDirection::Credit,
+                amount: 100,
+                transaction_type: "test_credit".to_owned(),
+                description: "Fund reservation test".to_owned(),
+                idempotency_scope: format!("reservation-test-{suffix}"),
+                idempotency_key: format!("credit-{suffix}"),
+            },
+        )
+        .await
+        .expect("fund reservation wallet");
+
+        let request = ReserveWalletPurchase {
+            wallet_id: wallet.wallet_id,
+            integration_id: integration.integration_id,
+            amount: 80,
+            description: "Reserve game purchase".to_owned(),
+            idempotency_scope: format!("integration:{}", integration.integration_id),
+            idempotency_key: format!("reserve-{suffix}"),
+        };
+        let reservation = reserve_wallet_purchase(&pool, request.clone())
+            .await
+            .expect("reserve purchase balance");
+        assert_eq!(reservation.status, "pending");
+        assert_eq!(reservation.purchased_reserved, 80);
+        assert_eq!(
+            reservation.expires_at - Utc::now(),
+            Duration::seconds(120)
+        );
+
+        let replay = reserve_wallet_purchase(&pool, request.clone())
+            .await
+            .expect("replay reservation");
+        assert!(replay.replayed);
+        assert_eq!(replay.reservation_id, reservation.reservation_id);
+
+        let blocked_debit = apply_wallet_transaction(
+            &pool,
+            ApplyWalletTransaction {
+                wallet_id: wallet.wallet_id,
+                bucket: WalletBucket::Purchased,
+                direction: WalletTransactionDirection::Debit,
+                amount: 21,
+                transaction_type: "test_debit".to_owned(),
+                description: "Must not consume held funds".to_owned(),
+                idempotency_scope: format!("reservation-test-{suffix}"),
+                idempotency_key: format!("blocked-debit-{suffix}"),
+            },
+        )
+        .await;
+        assert!(matches!(
+            blocked_debit,
+            Err(WalletTransactionError::InsufficientFunds)
+        ));
+
+        let completed = complete_wallet_purchase_reservation(
+            &pool,
+            integration.integration_id,
+            reservation.reservation_id,
+        )
+        .await
+        .expect("complete reserved purchase");
+        assert_eq!(completed.status, "committed");
+        assert!(completed.transaction_id.is_some());
+        let completed_replay = complete_wallet_purchase_reservation(
+            &pool,
+            integration.integration_id,
+            reservation.reservation_id,
+        )
+        .await
+        .expect("replay completed purchase");
+        assert!(completed_replay.replayed);
+        assert_eq!(completed_replay.transaction_id, completed.transaction_id);
+
+        let remaining: i64 = sqlx::query_scalar(
+            "SELECT balance FROM wallet_balances WHERE wallet_id = $1 AND bucket = 'purchased'",
+        )
+        .bind(wallet.wallet_id)
+        .fetch_one(&pool)
+        .await
+        .expect("read balance after reservation commit");
+        assert_eq!(remaining, 20);
+
+        let cancel_request = ReserveWalletPurchase {
+            amount: 20,
+            idempotency_key: format!("cancel-{suffix}"),
+            ..request
+        };
+        let cancelled = reserve_wallet_purchase(&pool, cancel_request)
+            .await
+            .expect("reserve balance for cancellation");
+        let released = release_wallet_purchase_reservation(
+            &pool,
+            integration.integration_id,
+            cancelled.reservation_id,
+        )
+        .await
+        .expect("release purchase reservation");
+        assert_eq!(released.status, "released");
+
+        let final_debit = apply_wallet_transaction(
+            &pool,
+            ApplyWalletTransaction {
+                wallet_id: wallet.wallet_id,
+                bucket: WalletBucket::Purchased,
+                direction: WalletTransactionDirection::Debit,
+                amount: 20,
+                transaction_type: "test_debit".to_owned(),
+                description: "Spend released reservation".to_owned(),
+                idempotency_scope: format!("reservation-test-{suffix}"),
+                idempotency_key: format!("final-debit-{suffix}"),
+            },
+        )
+        .await
+        .expect("spend released balance");
+        assert!(!final_debit.replayed);
+
+        pool.close().await;
+    }
+}
