@@ -52,8 +52,8 @@ CREATE TABLE catalog_offers (
     UNIQUE (id, product_id)
 );
 
-CREATE INDEX idx_catalog_offers_published
-    ON catalog_offers(product_id, currency, version DESC)
+CREATE UNIQUE INDEX idx_catalog_offers_one_published_per_currency
+    ON catalog_offers(product_id, currency)
     WHERE status = 'published';
 
 CREATE FUNCTION catalog_product_protect()
