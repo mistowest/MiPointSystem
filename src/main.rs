@@ -5,6 +5,7 @@ mod http;
 pub mod identity;
 pub mod integrations;
 pub mod reconciliation;
+pub mod reservations;
 pub mod rewards;
 pub mod transactions;
 pub mod wallet;
@@ -27,6 +28,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let settings = config::Settings::from_env()?;
     let pool = db::connect(&settings.database_url).await?;
     db::migrate(&pool).await?;
+
+    let reservation_expiry_pool = pool.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(15));
+        loop {
+            interval.tick().await;
+            match reservations::expire_wallet_purchase_reservations(&reservation_expiry_pool, 250).await {
+                Ok(expired) if expired > 0 => info!(expired, "expired wallet purchase reservations"),
+                Ok(_) => {},
+                Err(expiry_error) => error!(error = %expiry_error, "wallet purchase reservation expiry failed"),
+            }
+        }
+    });
 
     let reconciliation_pool = pool.clone();
     tokio::spawn(async move {
