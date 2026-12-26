@@ -17,11 +17,11 @@ use crate::history::{TransactionCursor, WalletHistoryError, get_wallet_transacti
 use crate::integrations::{
     AuthenticatedIntegration, IntegrationAuthError, IntegrationScope, authenticate_integration,
 };
-use crate::transactions::{ApplyWalletPurchase, WalletTransactionError, apply_wallet_purchase};
 use crate::reservations::{
     PurchaseReservationError, ReserveWalletPurchase, complete_wallet_purchase_reservation,
     release_wallet_purchase_reservation, reserve_wallet_purchase,
 };
+use crate::transactions::{ApplyWalletPurchase, WalletTransactionError, apply_wallet_purchase};
 use crate::wallet::{WalletQueryError, get_wallet_balance_by_identity, get_wallet_by_identity};
 
 #[derive(Clone)]
@@ -146,9 +146,18 @@ pub fn router(pool: PgPool) -> Router {
         .route("/wallet", get(current_wallet))
         .route("/wallet/history", get(wallet_history))
         .route("/wallet/purchases", post(create_wallet_purchase))
-        .route("/wallet/reservations", post(create_wallet_purchase_reservation))
-        .route("/wallet/reservations/:reservation_id/complete", post(complete_wallet_purchase))
-        .route("/wallet/reservations/:reservation_id/cancel", post(cancel_wallet_purchase))
+        .route(
+            "/wallet/reservations",
+            post(create_wallet_purchase_reservation),
+        )
+        .route(
+            "/wallet/reservations/:reservation_id/complete",
+            post(complete_wallet_purchase),
+        )
+        .route(
+            "/wallet/reservations/:reservation_id/cancel",
+            post(cancel_wallet_purchase),
+        )
         .route_layer(middleware::from_fn_with_state(pool, authenticate_request));
 
     Router::new()
@@ -286,23 +295,36 @@ async fn create_wallet_purchase_reservation(
     Extension(integration): Extension<AuthenticatedIntegration>,
     Json(request): Json<WalletPurchaseReservationRequest>,
 ) -> Result<Json<WalletPurchaseReservationResponse>, (StatusCode, Json<ApiErrorResponse>)> {
-    if integration.require_scope(IntegrationScope::WalletWrite).is_err() {
+    if integration
+        .require_scope(IntegrationScope::WalletWrite)
+        .is_err()
+    {
         return Err(api_error(StatusCode::FORBIDDEN, "insufficient_scope"));
     }
     let Some(platform) = integration.platform.as_deref() else {
-        return Err(api_error(StatusCode::FORBIDDEN, "integration_platform_not_configured"));
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "integration_platform_not_configured",
+        ));
     };
-    let wallet = match get_wallet_by_identity(&state.db, platform, &request.external_user_id).await {
+    let wallet = match get_wallet_by_identity(&state.db, platform, &request.external_user_id).await
+    {
         Ok(wallet) => wallet,
         Err(WalletQueryError::InvalidExternalUserId) => {
-            return Err(api_error(StatusCode::BAD_REQUEST, "invalid_external_user_id"));
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_external_user_id",
+            ));
         }
         Err(WalletQueryError::WalletNotFound) => {
             return Err(api_error(StatusCode::NOT_FOUND, "wallet_not_found"));
         }
         Err(error) => {
             tracing::error!(%error, "wallet reservation identity lookup failed");
-            return Err(api_error(StatusCode::SERVICE_UNAVAILABLE, "wallet_unavailable"));
+            return Err(api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "wallet_unavailable",
+            ));
         }
     };
     let receipt = match reserve_wallet_purchase(
@@ -332,13 +354,10 @@ async fn complete_wallet_purchase(
     if integration.require_scope(IntegrationScope::WalletWrite).is_err() {
         return Err(api_error(StatusCode::FORBIDDEN, "insufficient_scope"));
     }
-    let receipt = complete_wallet_purchase_reservation(
-        &state.db,
-        integration.integration_id,
-        reservation_id,
-    )
-    .await
-    .map_err(reservation_api_error)?;
+    let receipt =
+        complete_wallet_purchase_reservation(&state.db, integration.integration_id, reservation_id)
+            .await
+            .map_err(reservation_api_error)?;
     Ok(Json(reservation_response(receipt)))
 }
 
@@ -350,13 +369,10 @@ async fn cancel_wallet_purchase(
     if integration.require_scope(IntegrationScope::WalletWrite).is_err() {
         return Err(api_error(StatusCode::FORBIDDEN, "insufficient_scope"));
     }
-    let receipt = release_wallet_purchase_reservation(
-        &state.db,
-        integration.integration_id,
-        reservation_id,
-    )
-    .await
-    .map_err(reservation_api_error)?;
+    let receipt =
+        release_wallet_purchase_reservation(&state.db, integration.integration_id, reservation_id)
+            .await
+            .map_err(reservation_api_error)?;
     Ok(Json(reservation_response(receipt)))
 }
 
@@ -376,9 +392,7 @@ fn reservation_response(
     }
 }
 
-fn reservation_api_error(
-    error: PurchaseReservationError,
-) -> (StatusCode, Json<ApiErrorResponse>) {
+fn reservation_api_error(error: PurchaseReservationError) -> (StatusCode, Json<ApiErrorResponse>) {
     match error {
         PurchaseReservationError::InvalidAmount | PurchaseReservationError::InvalidRequest => {
             api_error(StatusCode::BAD_REQUEST, "invalid_reservation")
