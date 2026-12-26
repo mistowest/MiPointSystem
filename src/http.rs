@@ -44,10 +44,7 @@ pub fn router(pool: PgPool) -> Router {
     let state = AppState { db: pool.clone() };
     let protected_api = Router::new()
         .route("/integration", get(current_integration))
-        .route_layer(middleware::from_fn_with_state(
-            pool,
-            authenticate_request,
-        ));
+        .route_layer(middleware::from_fn_with_state(pool, authenticate_request));
 
     Router::new()
         .route("/health", get(health))
