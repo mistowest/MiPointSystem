@@ -213,9 +213,9 @@ VALUES
     ('$invalid_reward_grant_tx', (SELECT id FROM ledger_accounts WHERE code = 'SYS_REWARD_TREASURY'), 10),
     ('$invalid_reward_grant_tx', (SELECT id FROM ledger_accounts WHERE code = 'SYS_REWARD_FUNDING'), -10);
 INSERT INTO reward_mpt_allocation_movements
-    (allocation_id, ledger_transaction_id, movement_type, amount)
+    (allocation_id, ledger_transaction_id, movement_type, amount, remaining_after)
 VALUES
-    ('$reward_allocation_id', '$invalid_reward_grant_tx', 'grant', 10);
+    ('$reward_allocation_id', '$invalid_reward_grant_tx', 'grant', 10, 50);
 COMMIT;
 "
 
