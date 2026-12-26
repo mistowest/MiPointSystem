@@ -307,28 +307,37 @@ mod tests {
 
         // Force a failure during the final provisioning step and prove the
         // user, wallet, identity, and earlier bucket inserts all roll back.
-        sqlx::query(
-            "CREATE FUNCTION test_reject_promotional_balance() RETURNS trigger
+        // Scope the failure trigger to this test's unique external identity.
+        // Other integration tests share the database and may provision wallets
+        // concurrently, so a bucket-only trigger would make them flaky.
+        let rollback_external_id = format!("rollback-{suffix}");
+        let trigger_name = format!("test_reject_promotional_balance_{}", &suffix[..12]);
+        let function_name = format!("test_reject_promotional_balance_{}", &suffix[..12]);
+        let create_function = format!(
+            "CREATE FUNCTION {function_name}() RETURNS trigger
              LANGUAGE plpgsql AS $function$
              BEGIN
-                 IF NEW.bucket = 'promotional' THEN
+                 IF NEW.bucket = 'promotional' AND EXISTS (
+                     SELECT 1
+                       FROM wallets AS w
+                       JOIN platform_identities AS pi ON pi.user_id = w.user_id
+                      WHERE w.id = NEW.wallet_id
+                        AND pi.external_user_id = TG_ARGV[0]
+                 ) THEN
                      RAISE EXCEPTION 'injected provisioning failure';
                  END IF;
                  RETURN NEW;
              END;
-             $function$",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
-            "CREATE TRIGGER test_reject_promotional_balance
+             $function$"
+        );
+        sqlx::query(&create_function).execute(&pool).await.unwrap();
+        let create_trigger = format!(
+            "CREATE TRIGGER {trigger_name}
              BEFORE INSERT ON wallet_balances
-             FOR EACH ROW EXECUTE FUNCTION test_reject_promotional_balance()",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+             FOR EACH ROW EXECUTE FUNCTION {function_name}('{}')",
+            rollback_external_id
+        );
+        sqlx::query(&create_trigger).execute(&pool).await.unwrap();
 
         let users_before: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
             .fetch_one(&pool)
@@ -337,7 +346,7 @@ mod tests {
         let failed = register_verified_identity(
             &pool,
             &format!("fail-{}", &suffix[..10]),
-            &format!("rollback-{suffix}"),
+            &rollback_external_id,
         )
         .await;
         assert!(matches!(failed, Err(IdentityError::Database(_))));
@@ -357,14 +366,10 @@ mod tests {
         .unwrap();
         assert_eq!(rolled_back_identity_count, 0);
 
-        sqlx::query("DROP TRIGGER test_reject_promotional_balance ON wallet_balances")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("DROP FUNCTION test_reject_promotional_balance()")
-            .execute(&pool)
-            .await
-            .unwrap();
+        let drop_trigger = format!("DROP TRIGGER {trigger_name} ON wallet_balances");
+        sqlx::query(&drop_trigger).execute(&pool).await.unwrap();
+        let drop_function = format!("DROP FUNCTION {function_name}()");
+        sqlx::query(&drop_function).execute(&pool).await.unwrap();
 
         pool.close().await;
     }

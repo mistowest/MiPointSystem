@@ -44,8 +44,10 @@ pub enum WalletHistoryError {
 /// Returns a wallet's ledger history using keyset pagination.
 ///
 /// Only postings to accounts owned by this wallet are included. Their signed
-/// sum is the wallet-level variation for each ledger transaction. The ledger
-/// remains the source of truth; this query never changes financial state.
+/// negated sum is the wallet-level variation for each ledger transaction.
+/// Wallet liabilities use negative postings for credits and positive postings
+/// for debits, so this presents the result from the owner's perspective.
+/// The ledger remains the source of truth; this query never changes financial state.
 pub async fn get_wallet_transaction_history(
     pool: &PgPool,
     wallet_id: Uuid,
@@ -74,7 +76,7 @@ pub async fn get_wallet_transaction_history(
                 t.transaction_type,
                 t.description,
                 t.created_at,
-                SUM(p.amount::numeric)::text AS wallet_amount
+                (-SUM(p.amount::numeric))::text AS wallet_amount
            FROM ledger_transactions AS t
            JOIN ledger_postings AS p ON p.transaction_id = t.id
            JOIN ledger_accounts AS a ON a.id = p.account_id
@@ -172,9 +174,9 @@ mod tests {
                 .expect("find system issuance account");
 
         for (index, amount, kind) in [
-            (0_i64, 25_i64, "purchase"),
-            (1_i64, -10_i64, "spend"),
-            (2_i64, 5_i64, "reward"),
+            (0_i64, -25_i64, "purchase"),
+            (1_i64, 10_i64, "spend"),
+            (2_i64, -5_i64, "reward"),
         ] {
             let mut tx = pool.begin().await.expect("begin ledger transaction");
             let key = format!("history-{suffix}-{index}");
