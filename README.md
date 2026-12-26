@@ -17,7 +17,7 @@ MiPointSystem is the source of truth for identities, wallets, accounting, paymen
 - Funded Rewards service foundation: atomic sales-share allocation funding and idempotent earned-bucket grants backed by finite treasury capacity.
 - Periodic MPT reconciliation of wallet projections and funded treasury allocations; new grants fail closed when reconciliation is unhealthy.
 - Scoped integration bearer keys stored as SHA-256 hashes, with immediate revocation and protected `/v1/integration` and `wallet:read` endpoints.
-- Wallet reads and purchase debits are bound to the integration's configured platform; an integration cannot query or mutate identities from another platform.
+- Wallet reads and purchase debits are bound to the integration's configured platform; an integration cannot read or debit wallets belonging to another platform.
 - Wallet purchase debits are atomic, idempotent and consume promotional, earned, then purchased MPT.
 - PostgreSQL integration harness for core ledger invariants.
 - Non-root Docker runtime with an HTTP readiness healthcheck.
