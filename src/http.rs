@@ -14,10 +14,10 @@ use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
 use crate::history::{TransactionCursor, WalletHistoryError, get_wallet_transaction_history};
-use crate::transactions::{ApplyWalletPurchase, WalletTransactionError, apply_wallet_purchase};
 use crate::integrations::{
     AuthenticatedIntegration, IntegrationAuthError, IntegrationScope, authenticate_integration,
 };
+use crate::transactions::{ApplyWalletPurchase, WalletTransactionError, apply_wallet_purchase};
 use crate::wallet::{WalletQueryError, get_wallet_balance_by_identity, get_wallet_by_identity};
 
 #[derive(Clone)]
@@ -272,20 +272,26 @@ async fn create_wallet_purchase(
         ));
     };
 
-    let wallet =
-        match get_wallet_by_identity(&state.db, platform, &request.external_user_id).await {
+    let wallet = match get_wallet_by_identity(&state.db, platform, &request.external_user_id).await
+    {
         Ok(wallet) => wallet,
         Err(WalletQueryError::InvalidExternalUserId) => {
-            return Err(api_error(StatusCode::BAD_REQUEST, "invalid_external_user_id"));
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_external_user_id",
+            ));
         }
         Err(WalletQueryError::WalletNotFound) => {
             return Err(api_error(StatusCode::NOT_FOUND, "wallet_not_found"));
         }
         Err(error) => {
             tracing::error!(%error, "wallet purchase identity lookup failed");
-            return Err(api_error(StatusCode::SERVICE_UNAVAILABLE, "wallet_unavailable"));
+            return Err(api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "wallet_unavailable",
+            ));
         }
-        };
+    };
 
     let receipt = match apply_wallet_purchase(
         &state.db,
@@ -314,7 +320,10 @@ async fn create_wallet_purchase(
         }
         Err(error) => {
             tracing::error!(%error, "wallet purchase failed");
-            return Err(api_error(StatusCode::SERVICE_UNAVAILABLE, "purchase_unavailable"));
+            return Err(api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "purchase_unavailable",
+            ));
         }
     };
 
