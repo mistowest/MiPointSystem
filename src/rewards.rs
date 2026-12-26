@@ -46,7 +46,6 @@ pub struct RewardMovementReceipt {
     pub allocation_id: Uuid,
     pub transaction_id: Uuid,
     pub amount: i64,
-    pub remaining_amount: i64,
     pub replayed: bool,
 }
 
@@ -117,9 +116,9 @@ pub async fn fund_reward_allocation(
 
     lock_idempotency(&mut tx, scope, key).await?;
 
-    if let Some((allocation_id, transaction_id, stored_hash, remaining)) =
-        sqlx::query_as::<_, (Uuid, Uuid, Vec<u8>, i64)>(
-            "SELECT a.id, m.ledger_transaction_id, t.request_hash, m.remaining_after
+    if let Some((allocation_id, transaction_id, stored_hash)) =
+        sqlx::query_as::<_, (Uuid, Uuid, Vec<u8>)>(
+            "SELECT a.id, m.ledger_transaction_id, t.request_hash
                FROM reward_mpt_allocations AS a
                JOIN reward_mpt_allocation_movements AS m
                  ON m.allocation_id = a.id AND m.movement_type = 'funding'
@@ -139,7 +138,6 @@ pub async fn fund_reward_allocation(
             allocation_id,
             transaction_id,
             amount: request.amount,
-            remaining_amount: remaining,
             replayed: true,
         });
     }
@@ -222,8 +220,8 @@ pub async fn fund_reward_allocation(
 
     sqlx::query(
         "INSERT INTO reward_mpt_allocation_movements
-            (allocation_id, ledger_transaction_id, movement_type, amount, remaining_after)
-         VALUES ($1, $2, 'funding', $3, $3)",
+            (allocation_id, ledger_transaction_id, movement_type, amount)
+         VALUES ($1, $2, 'funding', $3)",
     )
     .bind(allocation_id)
     .bind(transaction_id)
@@ -236,7 +234,6 @@ pub async fn fund_reward_allocation(
         allocation_id,
         transaction_id,
         amount: request.amount,
-        remaining_amount: request.amount,
         replayed: false,
     })
 }
@@ -270,9 +267,9 @@ pub async fn grant_reward(
 
     lock_idempotency(&mut tx, scope, key).await?;
 
-    if let Some((transaction_id, allocation_id, movement_amount, remaining)) =
-        sqlx::query_as::<_, (Uuid, Uuid, i64, i64)>(
-            "SELECT t.id, m.allocation_id, m.amount, m.remaining_after
+    if let Some((transaction_id, allocation_id, movement_amount)) =
+        sqlx::query_as::<_, (Uuid, Uuid, i64)>(
+            "SELECT t.id, m.allocation_id, m.amount
                FROM ledger_transactions AS t
                JOIN reward_mpt_allocation_movements AS m
                  ON m.ledger_transaction_id = t.id AND m.movement_type = 'grant'
@@ -400,16 +397,14 @@ pub async fn grant_reward(
     .execute(&mut *tx)
     .await?;
 
-    let new_remaining = remaining - request.amount;
     sqlx::query(
         "INSERT INTO reward_mpt_allocation_movements
-            (allocation_id, ledger_transaction_id, movement_type, amount, remaining_after)
-         VALUES ($1, $2, 'grant', $3, $4)",
+            (allocation_id, ledger_transaction_id, movement_type, amount)
+         VALUES ($1, $2, 'grant', $3)",
     )
     .bind(request.allocation_id)
     .bind(transaction_id)
     .bind(request.amount)
-    .bind(new_remaining)
     .execute(&mut *tx)
     .await?;
 
@@ -419,7 +414,6 @@ pub async fn grant_reward(
         allocation_id: request.allocation_id,
         transaction_id,
         amount: request.amount,
-        remaining_amount: new_remaining,
         replayed: false,
     })
 }
@@ -487,7 +481,6 @@ mod tests {
         )
         .await
         .expect("fund reward allocation");
-        assert_eq!(funding.remaining_amount, 100);
         assert!(!funding.replayed);
 
         let funding_replay = fund_reward_allocation(
@@ -517,7 +510,6 @@ mod tests {
         let grant = grant_reward(&pool, grant_request.clone())
             .await
             .expect("grant funded reward");
-        assert_eq!(grant.remaining_amount, 60);
         assert!(!grant.replayed);
 
         let replay = grant_reward(&pool, grant_request)
@@ -588,7 +580,6 @@ mod tests {
         .await
         .expect("replay original grant after later consumption");
         assert!(original_grant_replay.replayed);
-        assert_eq!(original_grant_replay.remaining_amount, 60);
 
         let original_funding_replay = fund_reward_allocation(
             &pool,
@@ -604,7 +595,6 @@ mod tests {
         .await
         .expect("replay original funding after grants");
         assert!(original_funding_replay.replayed);
-        assert_eq!(original_funding_replay.remaining_amount, 100);
 
         let final_balance: i64 = sqlx::query_scalar(
             "SELECT balance FROM wallet_balances WHERE wallet_id = $1 AND bucket = 'earned'",
