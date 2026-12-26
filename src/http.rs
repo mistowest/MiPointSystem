@@ -13,6 +13,7 @@ use sqlx::PgPool;
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
+use crate::catalog::{CatalogError, CatalogProduct, list_published_catalog};
 use crate::history::{TransactionCursor, WalletHistoryError, get_wallet_transaction_history};
 use crate::integrations::{
     AuthenticatedIntegration, IntegrationAuthError, IntegrationScope, authenticate_integration,
@@ -143,6 +144,7 @@ pub fn router(pool: PgPool) -> Router {
     let state = AppState { db: pool.clone() };
     let protected_api = Router::new()
         .route("/integration", get(current_integration))
+        .route("/catalog", get(published_catalog))
         .route("/wallet", get(current_wallet))
         .route("/wallet/history", get(wallet_history))
         .route("/wallet/purchases", post(create_wallet_purchase))
@@ -244,6 +246,29 @@ async fn current_integration(
             .map(|scope| scope.as_str().to_owned())
             .collect(),
     })
+}
+
+async fn published_catalog(
+    State(state): State<AppState>,
+    Extension(integration): Extension<AuthenticatedIntegration>,
+) -> Result<Json<Vec<CatalogProduct>>, (StatusCode, Json<ApiErrorResponse>)> {
+    if integration
+        .require_scope(IntegrationScope::CatalogRead)
+        .is_err()
+    {
+        return Err(api_error(StatusCode::FORBIDDEN, "insufficient_scope"));
+    }
+
+    match list_published_catalog(&state.db).await {
+        Ok(products) => Ok(Json(products)),
+        Err(CatalogError::Database(error)) => {
+            tracing::error!(%error, "published catalog query failed");
+            Err(api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "catalog_unavailable",
+            ))
+        }
+    }
 }
 
 async fn current_wallet(
@@ -923,4 +948,96 @@ mod tests {
         assert_eq!(balance.total, 90);
         pool.close().await;
     }
+    #[tokio::test]
+    async fn catalog_route_returns_only_published_offers_and_requires_scope() {
+        let Ok(database_url) = std::env::var("TEST_DATABASE_URL") else {
+            return;
+        };
+        let pool = PgPool::connect(&database_url)
+            .await
+            .expect("connect database");
+        let suffix = Uuid::new_v4().simple().to_string();
+        let platform = format!("catalog-test-{}", &suffix[..8]);
+        let integration = create_integration(
+            &pool,
+            CreateIntegration {
+                name: "Catalog reader".to_owned(),
+                platform: platform.clone(),
+                scopes: vec![IntegrationScope::CatalogRead],
+                expires_at: None,
+            },
+        )
+        .await
+        .expect("create catalog reader integration");
+        let sku = format!("CAT-{}", &suffix[..12]);
+        let product_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO catalog_products (sku, name, description, product_kind, status)
+             VALUES ($1, 'Published test product', 'Catalog API fixture', 'digital', 'active')
+             RETURNING id",
+        )
+        .bind(&sku)
+        .fetch_one(&pool)
+        .await
+        .expect("create active catalog product");
+        sqlx::query(
+            "INSERT INTO catalog_offers (product_id, version, currency, amount, status)
+             VALUES ($1, 1, 'BRL', 3490, 'published'),
+                    ($1, 2, 'MPT', 120, 'draft')",
+        )
+        .bind(product_id)
+        .execute(&pool)
+        .await
+        .expect("create catalog offers");
+
+        let app = router(pool.clone());
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/catalog")
+                    .header(AUTHORIZATION, format!("Bearer {}", integration.token))
+                    .body(Body::empty())
+                    .expect("build catalog request"),
+            )
+            .await
+            .expect("execute catalog request");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response
+            .into_body()
+            .collect()
+            .await
+            .expect("collect catalog response")
+            .to_bytes();
+        let body = String::from_utf8(body.to_vec()).expect("catalog response is UTF-8");
+        assert!(body.contains(&sku));
+        assert!(body.contains("\\"currency\\":\\"BRL\\""));
+        assert!(body.contains("\\"amount\\":\\"3490\\""));
+        assert!(!body.contains("\\"currency\\":\\"MPT\\""));
+
+        let no_scope = create_integration(
+            &pool,
+            CreateIntegration {
+                name: "No catalog scope".to_owned(),
+                platform,
+                scopes: vec![IntegrationScope::IdentityRead],
+                expires_at: None,
+            },
+        )
+        .await
+        .expect("create integration without catalog scope");
+        let forbidden = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/catalog")
+                    .header(AUTHORIZATION, format!("Bearer {}", no_scope.token))
+                    .body(Body::empty())
+                    .expect("build forbidden catalog request"),
+            )
+            .await
+            .expect("execute forbidden catalog request");
+        assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+        pool.close().await;
+    }
+
+
 }
