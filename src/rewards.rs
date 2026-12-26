@@ -139,6 +139,18 @@ pub async fn fund_reward_allocation(
         });
     }
 
+    let existing_hash: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT request_hash FROM ledger_transactions
+          WHERE idempotency_scope = $1 AND idempotency_key = $2",
+    )
+    .bind(scope)
+    .bind(key)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if existing_hash.is_some() {
+        return Err(RewardError::IdempotencyConflict);
+    }
+
     let source_exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(
             SELECT 1 FROM reward_mpt_allocations
@@ -527,12 +539,57 @@ mod tests {
         .expect("read allocation");
         assert_eq!(remaining, 60);
 
+        let concurrent_request = GrantReward {
+            allocation_id: funding.allocation_id,
+            wallet_id: identity.wallet_id,
+            amount: 40,
+            description: "Concurrent funded reward grant".to_owned(),
+            idempotency_scope: format!("reward-test-{suffix}"),
+            idempotency_key: format!("concurrent-grant-a-{suffix}"),
+        };
+        let pool_a = pool.clone();
+        let request_a = concurrent_request.clone();
+        let first = tokio::spawn(async move { grant_reward(&pool_a, request_a).await });
+        let pool_b = pool.clone();
+        let request_b = GrantReward {
+            idempotency_key: format!("concurrent-grant-b-{suffix}"),
+            ..concurrent_request
+        };
+        let second = tokio::spawn(async move { grant_reward(&pool_b, request_b).await });
+        let first = first.await.expect("first grant task must not panic");
+        let second = second.await.expect("second grant task must not panic");
+        assert_eq!(
+            usize::from(first.is_ok()) + usize::from(second.is_ok()),
+            1,
+            "only one concurrent grant may consume the remaining 60 MPT"
+        );
+        let rejected = if first.is_err() { first } else { second };
+        assert!(matches!(rejected, Err(RewardError::InsufficientAllocation)));
+
+        let final_balance: i64 = sqlx::query_scalar(
+            "SELECT balance FROM wallet_balances WHERE wallet_id = $1 AND bucket = 'earned'",
+        )
+        .bind(identity.wallet_id)
+        .fetch_one(&pool)
+        .await
+        .expect("read final earned balance");
+        assert_eq!(final_balance, 80);
+
+        let final_remaining: i64 = sqlx::query_scalar(
+            "SELECT remaining_amount FROM reward_mpt_allocations WHERE id = $1",
+        )
+        .bind(funding.allocation_id)
+        .fetch_one(&pool)
+        .await
+        .expect("read final allocation");
+        assert_eq!(final_remaining, 20);
+
         let too_much = grant_reward(
             &pool,
             GrantReward {
                 allocation_id: funding.allocation_id,
                 wallet_id: identity.wallet_id,
-                amount: 61,
+                amount: 21,
                 description: "Exceed allocation".to_owned(),
                 idempotency_scope: format!("reward-test-{suffix}"),
                 idempotency_key: format!("grant-too-much-{suffix}"),
