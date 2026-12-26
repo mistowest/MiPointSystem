@@ -166,4 +166,4 @@ API-key issuance and revocation remain internal administrative operations. No pu
 
 ## 13. Acceptance tests
 
-The PostgreSQL integration harness in `scripts/test-ledger-schema.sh` verifies ledger invariants, funded treasury allocations, partial grant consumption, allocation reconciliation, immutability, and rejection of unfunded earned credits. Application-level tests must additionally cover concurrent grants, idempotency races, request-hash conflicts, projection reconciliation, wallet freezing, payment webhook replay, and complete rollback after injected failures.
+The PostgreSQL integration harness in `scripts/test-ledger-schema.sh` verifies ledger invariants, funded treasury allocations, partial grant consumption, allocation reconciliation, immutability, and rejection of unfunded earned credits. Application-level tests must additionally cover concurrent grants, idempotency races, request-hash conflicts, projection reconciliation, wallet freezing, integration-key authentication and revocation, route authentication, payment webhook replay, and complete rollback after injected failures.
