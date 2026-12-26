@@ -187,7 +187,7 @@ mod tests {
                     (idempotency_key, idempotency_scope, request_hash, transaction_type,
                      description, created_at)
                  VALUES ($1, $2, digest(convert_to($1, 'UTF8'), 'sha256'), $3, $4,
-                         now() - ($5 * interval '1 minute'))
+                         now() - ((2 - $5)::double precision * interval '1 minute'))
                  RETURNING id",
             )
             .bind(&key)
