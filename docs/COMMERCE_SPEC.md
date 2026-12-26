@@ -1,0 +1,134 @@
+# Commerce Domain Specification
+
+**Status:** Proposed technical contract; no commerce endpoints or financial mutations are enabled by this document.  
+**Scope:** Catalog, orders, payment linkage, fulfillment, and entitlements in MiPointSystem.
+
+## 1. Domain boundaries
+
+Commerce describes what can be purchased, records an immutable order snapshot, coordinates payment, and records fulfillment. It is not a second wallet or ledger.
+
+- The MiPoint ledger remains the sole authority for MPT balances and MPT debits.
+- The payment domain remains the authority for provider payment state and BRL amounts.
+- Commerce owns catalog publication, order lifecycle, order-line snapshots, and fulfillment/entitlement records.
+- Discord and other platform clients consume the versioned API; they do not mutate orders, payments, wallets, or entitlements directly.
+- No commerce operation may write wallet projections or ledger postings directly.
+
+## 2. Catalog
+
+A catalog product is a sellable definition, not an inventory unit or an entitlement instance.
+
+Proposed product fields:
+- Stable UUID and immutable public SKU.
+- Name and description.
+- Product kind, initially digital or service.
+- Publication state: draft, active, or archived.
+- Creation and update timestamps.
+
+A product may have versioned price offers. An offer identifies exactly one currency and a positive integer amount:
+- BRL amounts are stored in integer centavos.
+- MPT amounts are stored as positive integer MPT.
+- Floating-point monetary values are forbidden.
+- One offer cannot mix BRL and MPT.
+- Historical order lines retain the exact offer, currency, amount, product name/SKU, and relevant fulfillment configuration captured at checkout. Editing or archiving a product must never rewrite existing orders.
+
+Catalog write endpoints must remain unavailable until an administrative authorization mechanism exists. Public reads may expose only active products and published offers.
+
+## 3. Orders and order snapshots
+
+An order is an immutable commercial agreement once checkout begins. It contains:
+- Stable order UUID and unique human-readable order reference.
+- Customer identity resolved through the authenticated integration's configured platform.
+- Currency and integer total.
+- Immutable line snapshots (SKU, product name, quantity, unit price, line total, and fulfillment kind).
+- Idempotency scope/key and canonical request hash.
+- Creation, expiry, and lifecycle timestamps.
+
+The first implementation should support one currency per order. Mixed BRL/MPT carts are prohibited until an explicit conversion and accounting policy is approved.
+
+Order-line arithmetic must use checked integer operations. Quantity must be positive and bounded. The database must enforce positive amounts and valid state transitions.
+
+Proposed order states:
+- pending_payment: created, awaiting confirmed payment.
+- paid: payment provider or MPT debit has been authoritatively confirmed.
+- fulfillment_pending: payment is confirmed but benefits are not yet fully delivered.
+- fulfilled: every line has a recorded successful fulfillment.
+- cancelled: order ended without payment.
+- refund_pending: a refund has been requested and is awaiting provider confirmation.
+- refunded: refund is authoritatively confirmed.
+
+A timeout is not proof of payment failure. Expired pending orders may be cancelled only after the payment domain confirms there is no successful payment. Duplicate or out-of-order provider events must not move an order backwards.
+
+## 4. Payment boundary
+
+Commerce must not treat a browser redirect, client callback, or unverified webhook as proof of payment.
+
+- BRL payments are confirmed only by the payment adapter after provider authentication/signature validation and authoritative status verification.
+- MPT payments use the Core wallet purchase operation or reservation lifecycle. A completed reservation is the debit confirmation; a pending reservation is not payment.
+- Payment attempts have provider-neutral IDs and idempotency keys, with provider-specific identifiers stored separately.
+- Provider events are append-only, deduplicated, and processed idempotently.
+- Payment amount and currency must match the immutable order total exactly before the order can become paid.
+- Provider credentials are deployment secrets and must never be stored in catalog/order rows or logs.
+
+The Z.PAY adapter is a later provider-specific implementation. This contract does not assume provider API fields, webhook formats, fees, settlement timing, or refund behavior.
+
+## 5. Entitlements and fulfillment
+
+An entitlement is a durable record that a customer is authorized to receive or use a purchased benefit. It is distinct from an MPT wallet balance and from the order itself.
+
+Each successful fulfillment must reference:
+- The originating order and order line.
+- The customer identity.
+- The entitlement kind and a stable external/internal reference.
+- A unique idempotency key.
+- Grant timestamp and current lifecycle state.
+
+The database must prevent duplicate fulfillment for the same order line and fulfillment operation. A retry after a timeout must return the original fulfillment result rather than issue a second key, license, role, or benefit.
+
+The initial entitlement model should support a generic grant record and typed metadata, but must not assume that every digital product is a game key. Sensitive delivery material (for example, a license key) must be encrypted at rest, excluded from logs, and revealed only to the entitled customer through an authorized read operation.
+
+Fulfillment workers must claim work safely under concurrency. Payment confirmation and entitlement creation must be recoverable across process restarts; do not rely on an in-memory task or a single HTTP request to finish delivery.
+
+## 6. Refunds, reversals, and revocation
+
+Refund confirmation and entitlement revocation are separate facts.
+
+- A refund request does not itself reverse a ledger entry or revoke an entitlement.
+- A provider-confirmed refund is recorded as a new immutable event.
+- MPT refunds, when supported, must be new balanced ledger transactions; historical postings are never edited or deleted.
+- Whether an entitlement is revoked, retained, or manually reviewed after a refund depends on product type and the applicable commercial policy. This must be explicit per product/offer before automated revocation is enabled.
+- Chargebacks and provider disputes must be represented independently from ordinary refunds.
+
+No automated refund or entitlement-revocation endpoint should be enabled until these policies and authorization requirements are implemented.
+
+## 7. Security and API constraints
+
+- Every customer-facing order/entitlement lookup is scoped by the integration's platform and verified external identity.
+- Never accept arbitrary wallet, user, order-owner, or entitlement-owner UUIDs from an untrusted client.
+- Mutating operations require explicit scopes and idempotency.
+- Administrative catalog changes, manual fulfillment, refunds, and overrides require an administrative authorization flow with audit records.
+- Responses must not expose provider secrets, raw payment credentials, encrypted delivery material, or internal database identifiers unnecessarily.
+- All financial and fulfillment transitions must be auditable and append-only where they represent historical facts.
+
+## 8. Implementation sequence
+
+1. Add catalog product and versioned offer schema, constraints, and read-only active catalog API.
+2. Add order creation with immutable snapshots and idempotency, without claiming payment success.
+3. Add provider-neutral payment attempts and verified event inbox.
+4. Integrate MPT checkout using the existing reservation lifecycle and BRL checkout through a separately reviewed provider adapter.
+5. Add idempotent fulfillment jobs and entitlement records.
+6. Add refund/dispute workflows only after product-specific revocation and accounting policies are approved.
+
+Each stage must include PostgreSQL invariant tests, service tests for concurrency/idempotency, scoped HTTP tests, and CI validation on the final commit.
+
+## 9. Decisions required before enabling production commerce
+
+The following are deliberately not guessed by this technical contract:
+- Which product kinds and fulfillment mechanisms are enabled first.
+- Whether catalog offers may be priced in both BRL and MPT at launch.
+- Whether any offer has finite inventory, and how inventory is reserved/released.
+- Pending-order expiration and late-payment handling rules.
+- Whether MPT is accepted as a payment method for catalog items, and which reservation-to-order flow is authoritative.
+- Per-product refund eligibility and entitlement revocation/retention policy.
+- Which administrative roles may publish products, adjust offers, fulfill manually, and approve refunds.
+
+These decisions must be recorded before the corresponding production write paths are enabled.
