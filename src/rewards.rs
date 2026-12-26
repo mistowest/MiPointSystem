@@ -574,6 +574,38 @@ mod tests {
         let rejected = if first.is_err() { first } else { second };
         assert!(matches!(rejected, Err(RewardError::InsufficientAllocation)));
 
+        let original_grant_replay = grant_reward(
+            &pool,
+            GrantReward {
+                allocation_id: funding.allocation_id,
+                wallet_id: identity.wallet_id,
+                amount: 40,
+                description: "Test funded reward grant".to_owned(),
+                idempotency_scope: format!("reward-test-{suffix}"),
+                idempotency_key: format!("grant-{suffix}"),
+            },
+        )
+        .await
+        .expect("replay original grant after later consumption");
+        assert!(original_grant_replay.replayed);
+        assert_eq!(original_grant_replay.remaining_amount, 60);
+
+        let original_funding_replay = fund_reward_allocation(
+            &pool,
+            FundRewardAllocation {
+                source: RewardFundingSource::SalesShare,
+                source_reference: format!("sale-{suffix}"),
+                amount: 100,
+                description: "Fund test reward allocation".to_owned(),
+                idempotency_scope: format!("reward-test-{suffix}"),
+                idempotency_key: format!("fund-{suffix}"),
+            },
+        )
+        .await
+        .expect("replay original funding after grants");
+        assert!(original_funding_replay.replayed);
+        assert_eq!(original_funding_replay.remaining_amount, 100);
+
         let final_balance: i64 = sqlx::query_scalar(
             "SELECT balance FROM wallet_balances WHERE wallet_id = $1 AND bucket = 'earned'",
         )
