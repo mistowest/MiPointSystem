@@ -11,6 +11,7 @@ psql_cmd=(psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1)
 "${psql_cmd[@]}" -f "$root/migrations/0003_reward_mpt_allocations.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0004_funded_earned_credit_guard.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0005_mpt_reconciliation.sql"
+"${psql_cmd[@]}" -f "$root/migrations/0006_integration_authentication.sql"
 
 user_id="00000000-0000-4000-8000-000000000001"
 wallet_id="00000000-0000-4000-8000-000000000002"
@@ -26,10 +27,21 @@ untracked_treasury_grant_tx="00000000-0000-4000-8000-000000000024"
 reward_allocation_id="00000000-0000-4000-8000-000000000030"
 earned_account_id="00000000-0000-4000-8000-000000000031"
 promotional_account_id="00000000-0000-4000-8000-000000000032"
+integration_client_id="00000000-0000-4000-8000-000000000040"
+integration_key_id="00000000-0000-4000-8000-000000000041"
 
 "${psql_cmd[@]}" <<SQL
 INSERT INTO users (id) VALUES ('$user_id');
 INSERT INTO wallets (id, user_id) VALUES ('$wallet_id', '$user_id');
+INSERT INTO integration_clients (id, name)
+VALUES ('$integration_client_id', 'Schema test integration');
+INSERT INTO integration_api_keys (id, integration_id, secret_hash, scopes)
+VALUES (
+    '$integration_key_id',
+    '$integration_client_id',
+    digest(convert_to('schema-test-token', 'UTF8'), 'sha256'),
+    ARRAY['identity:read']::text[]
+);
 INSERT INTO ledger_accounts (id, code, name, account_type, owner_wallet_id, bucket)
 VALUES
     ('$account_id', 'TEST_WALLET_PURCHASED', 'Test purchased wallet liability',
@@ -119,6 +131,10 @@ BEGIN
     END IF;
     IF (SELECT healthy FROM mpt_reconciliation_state WHERE id = 1) THEN
         RAISE EXCEPTION 'new MPT reconciliation state must fail closed';
+    END IF;
+    IF to_regclass('integration_clients') IS NULL
+       OR to_regclass('integration_api_keys') IS NULL THEN
+        RAISE EXCEPTION 'integration authentication schema was not installed';
     END IF;
 END;
 \$\$;
@@ -236,6 +252,19 @@ COMMIT;
 "
 
 
+expect_failure "mutate immutable integration API key scopes" -c "
+UPDATE integration_api_keys SET scopes = ARRAY['wallet:write']::text[]
+WHERE id = '$integration_key_id';
+"
+
+expect_failure "delete immutable integration API key" -c "
+DELETE FROM integration_api_keys WHERE id = '$integration_key_id';
+"
+
+expect_failure "delete integration client with retained key history" -c "
+DELETE FROM integration_clients WHERE id = '$integration_client_id';
+"
+
 expect_failure "treasury-backed earned credit without allocation movement" -c "
 BEGIN;
 INSERT INTO ledger_transactions
@@ -250,4 +279,4 @@ VALUES
 COMMIT;
 "
 
-echo "All PostgreSQL ledger and reward treasury invariant tests passed."
+echo "All PostgreSQL ledger, Rewards treasury, and integration authentication schema tests passed."

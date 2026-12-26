@@ -16,6 +16,7 @@ MiPointSystem is the source of truth for identities, wallets, accounting, paymen
 - Ledger hardening migration: balanced transactions, append-only history, scoped idempotency and wallet projections linked to provenance accounts.
 - Funded Rewards service foundation: atomic sales-share allocation funding and idempotent earned-bucket grants backed by finite treasury capacity.
 - Periodic MPT reconciliation of wallet projections and funded treasury allocations; new grants fail closed when reconciliation is unhealthy.
+- Scoped integration bearer keys stored as SHA-256 hashes, with immediate revocation and a protected `/v1/integration` identity endpoint.
 - PostgreSQL integration harness for core ledger invariants.
 - Non-root Docker runtime with an HTTP readiness healthcheck.
 - Docker image and Compose deployment baseline.
@@ -24,7 +25,7 @@ No balance mutation, payment, reward or store HTTP endpoint is exposed yet. The 
 
 ## Ledger design
 
-The current ledger model and its pending economic decisions are documented in [docs/LEDGER_SPEC.md](docs/LEDGER_SPEC.md). The internal wallet and funded Rewards services now provide atomic posting, scoped idempotency and allocation-level concurrency control. BRL reconciliation remains in the Rewards Treasury domain. Integration authentication, authorization and versioned HTTP contracts are still required before financial operations can be exposed.
+The current ledger model and its pending economic decisions are documented in [docs/LEDGER_SPEC.md](docs/LEDGER_SPEC.md). The internal wallet and funded Rewards services now provide atomic posting, scoped idempotency and allocation-level concurrency control. BRL reconciliation remains in the Rewards Treasury domain. Scope enforcement is available to future handlers, but wallet, payment and Rewards HTTP operations remain unexposed. API-key issuance is internal-only until an administrative authorization flow exists.
 
 Run the schema invariant tests against an empty PostgreSQL 17 database:
 
@@ -77,9 +78,9 @@ docker compose up --build
 
 ## Planned modules
 
-1. Identity and integration authentication.
+1. Identity and integration authentication foundation.
 2. Wallet queries and ledger posting service.
-3. Versioned API contracts, scopes and idempotency.
+3. Versioned API contracts and scope enforcement for financial routes.
 4. Rewards and economy rules.
 5. Catalog, orders and entitlements.
 6. Z.PAY Pix adapter and verified webhooks.
