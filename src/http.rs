@@ -272,7 +272,8 @@ async fn create_wallet_purchase(
         ));
     };
 
-    let wallet = match get_wallet_by_identity(&state.db, platform, &request.external_user_id).await {
+    let wallet =
+        match get_wallet_by_identity(&state.db, platform, &request.external_user_id).await {
         Ok(wallet) => wallet,
         Err(WalletQueryError::InvalidExternalUserId) => {
             return Err(api_error(StatusCode::BAD_REQUEST, "invalid_external_user_id"));
@@ -284,7 +285,7 @@ async fn create_wallet_purchase(
             tracing::error!(%error, "wallet purchase identity lookup failed");
             return Err(api_error(StatusCode::SERVICE_UNAVAILABLE, "wallet_unavailable"));
         }
-    };
+        };
 
     let receipt = match apply_wallet_purchase(
         &state.db,
@@ -625,6 +626,7 @@ mod tests {
 
         pool.close().await;
     }
+
     #[tokio::test]
     async fn wallet_purchase_route_spends_promotional_first_and_replays_idempotently() {
         let Ok(database_url) = std::env::var("TEST_DATABASE_URL") else {
@@ -733,5 +735,4 @@ mod tests {
         assert_eq!(balance.total, 90);
         pool.close().await;
     }
-
 }
