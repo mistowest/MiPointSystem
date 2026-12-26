@@ -119,7 +119,7 @@ pub async fn fund_reward_allocation(
 
     if let Some((allocation_id, transaction_id, stored_hash, remaining)) =
         sqlx::query_as::<_, (Uuid, Uuid, Vec<u8>, i64)>(
-            "SELECT a.id, m.ledger_transaction_id, t.request_hash, a.remaining_amount
+            "SELECT a.id, m.ledger_transaction_id, t.request_hash, m.remaining_after
                FROM reward_mpt_allocations AS a
                JOIN reward_mpt_allocation_movements AS m
                  ON m.allocation_id = a.id AND m.movement_type = 'funding'
@@ -222,8 +222,8 @@ pub async fn fund_reward_allocation(
 
     sqlx::query(
         "INSERT INTO reward_mpt_allocation_movements
-            (allocation_id, ledger_transaction_id, movement_type, amount)
-         VALUES ($1, $2, 'funding', $3)",
+            (allocation_id, ledger_transaction_id, movement_type, amount, remaining_after)
+         VALUES ($1, $2, 'funding', $3, $3)",
     )
     .bind(allocation_id)
     .bind(transaction_id)
@@ -272,11 +272,10 @@ pub async fn grant_reward(
 
     if let Some((transaction_id, allocation_id, movement_amount, remaining)) =
         sqlx::query_as::<_, (Uuid, Uuid, i64, i64)>(
-            "SELECT t.id, m.allocation_id, m.amount, a.remaining_amount
+            "SELECT t.id, m.allocation_id, m.amount, m.remaining_after
                FROM ledger_transactions AS t
                JOIN reward_mpt_allocation_movements AS m
                  ON m.ledger_transaction_id = t.id AND m.movement_type = 'grant'
-               JOIN reward_mpt_allocations AS a ON a.id = m.allocation_id
               WHERE t.idempotency_scope = $1 AND t.idempotency_key = $2
                 AND t.request_hash = $3",
         )
@@ -401,18 +400,19 @@ pub async fn grant_reward(
     .execute(&mut *tx)
     .await?;
 
+    let new_remaining = remaining - request.amount;
     sqlx::query(
         "INSERT INTO reward_mpt_allocation_movements
-            (allocation_id, ledger_transaction_id, movement_type, amount)
-         VALUES ($1, $2, 'grant', $3)",
+            (allocation_id, ledger_transaction_id, movement_type, amount, remaining_after)
+         VALUES ($1, $2, 'grant', $3, $4)",
     )
     .bind(request.allocation_id)
     .bind(transaction_id)
     .bind(request.amount)
+    .bind(new_remaining)
     .execute(&mut *tx)
     .await?;
 
-    let new_remaining = remaining - request.amount;
     tx.commit().await?;
 
     Ok(RewardMovementReceipt {
