@@ -337,6 +337,7 @@ mod tests {
     use crate::transactions::{
         ApplyWalletTransaction, WalletBucket, WalletTransactionDirection, apply_wallet_transaction,
     };
+    use http_body_util::BodyExt;
     use tower::ServiceExt;
 
     #[tokio::test]
@@ -401,6 +402,15 @@ mod tests {
             .await
             .expect("execute wallet request");
         assert_eq!(wallet_response.status(), StatusCode::OK);
+        let wallet_body = wallet_response
+            .into_body()
+            .collect()
+            .await
+            .expect("collect wallet response")
+            .to_bytes();
+        assert!(String::from_utf8(wallet_body.to_vec())
+            .expect("wallet response is UTF-8")
+            .contains("\"purchased\":\"0\""));
 
         apply_wallet_transaction(
             &pool,
@@ -429,6 +439,15 @@ mod tests {
             .await
             .expect("execute wallet history request");
         assert_eq!(history_response.status(), StatusCode::OK);
+        let history_body = history_response
+            .into_body()
+            .collect()
+            .await
+            .expect("collect wallet history response")
+            .to_bytes();
+        assert!(String::from_utf8(history_body.to_vec())
+            .expect("history response is UTF-8")
+            .contains("\"amount\":\"25\""));
 
         let invalid_cursor = app
             .clone()
