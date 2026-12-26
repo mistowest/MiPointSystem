@@ -88,9 +88,8 @@ pub async fn reconcile_mpt_ledger(
     .fetch_one(&mut *tx)
     .await?;
 
-    let (treasury_balance, allocation_remaining_total): (Option<i64>, i64) =
-        sqlx::query_as(
-            "SELECT
+    let (treasury_balance, allocation_remaining_total): (Option<i64>, i64) = sqlx::query_as(
+        "SELECT
                 (
                     SELECT (-COALESCE(sum(lp.amount::numeric), 0))::bigint
                       FROM ledger_accounts AS la
@@ -102,13 +101,13 @@ pub async fn reconcile_mpt_ledger(
                     SELECT COALESCE(sum(remaining_amount::numeric), 0)::bigint
                       FROM reward_mpt_allocations
                 )",
-        )
-        .fetch_one(&mut *tx)
-        .await?;
+    )
+    .fetch_one(&mut *tx)
+    .await?;
     let treasury_ledger_balance = treasury_balance.unwrap_or(0);
 
-    let treasury_matches = treasury_balance.is_some()
-        && treasury_ledger_balance == allocation_remaining_total;
+    let treasury_matches =
+        treasury_balance.is_some() && treasury_ledger_balance == allocation_remaining_total;
     let healthy = wallet_projection_mismatches == 0 && treasury_matches;
 
     let report = sqlx::query_as::<_, (Uuid,)>(
