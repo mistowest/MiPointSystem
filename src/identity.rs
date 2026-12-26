@@ -225,7 +225,7 @@ mod tests {
             .execute(&pool)
             .await
             .expect("integration database must be migrated");
-        
+
         let suffix = Uuid::new_v4().simple().to_string();
         let platform = format!("test-{}", &suffix[..12]);
         let external_id = format!("user-{}", &suffix);
@@ -274,23 +274,17 @@ mod tests {
         .unwrap();
         assert_eq!(nonzero_balances, 0);
 
-        link_verified_identity(
-            &pool,
-            account.user_id,
-            "telegram",
-            &format!("tg-{suffix}"),
-        )
-        .await
-        .expect("link a second platform identity");
+        link_verified_identity(&pool, account.user_id, "telegram", &format!("tg-{suffix}"))
+            .await
+            .expect("link a second platform identity");
 
-        let duplicate = link_verified_identity(
-            &pool,
-            account.user_id,
-            "telegram",
-            &format!("tg-{suffix}"),
-        )
-        .await;
-        assert!(matches!(duplicate, Err(IdentityError::IdentityAlreadyLinked)));
+        let duplicate =
+            link_verified_identity(&pool, account.user_id, "telegram", &format!("tg-{suffix}"))
+                .await;
+        assert!(matches!(
+            duplicate,
+            Err(IdentityError::IdentityAlreadyLinked)
+        ));
 
         let suspended_user = Uuid::new_v4();
         sqlx::query("INSERT INTO users (id, status) VALUES ($1, 'suspended')")
@@ -305,7 +299,10 @@ mod tests {
             &format!("suspended-{suffix}"),
         )
         .await;
-        assert!(matches!(suspended_link, Err(IdentityError::UserUnavailable)));
+        assert!(matches!(
+            suspended_link,
+            Err(IdentityError::UserUnavailable)
+        ));
 
         // Force a failure during the final provisioning step and prove the
         // user, wallet, identity, and earlier bucket inserts all roll back.
