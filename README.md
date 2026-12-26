@@ -20,7 +20,20 @@ MiPointSystem is the source of truth for identities, wallets, accounting, paymen
 
 No balance mutation, payment, reward or store endpoint is exposed yet.
 
-## Ledger design\n\nThe current ledger model and its pending economic decisions are documented in [docs/LEDGER_SPEC.md](docs/LEDGER_SPEC.md). The database migration enforces structural invariants; application-level posting, idempotency conflict handling, concurrency control and reconciliation are still to be implemented before financial operations can be enabled.\n\nRun the schema invariant tests against an empty PostgreSQL 17 database:\n\n```bash\nTEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/mipoint_test \\\n  bash scripts/test-ledger-schema.sh\n```\n\nThe test harness applies the migrations to the supplied database, so use a disposable database.\n\n## Technology
+## Ledger design
+
+The current ledger model and its pending economic decisions are documented in [docs/LEDGER_SPEC.md](docs/LEDGER_SPEC.md). The database migration enforces structural invariants; application-level posting, idempotency conflict handling, concurrency control and reconciliation are still to be implemented before financial operations can be enabled.
+
+Run the schema invariant tests against an empty PostgreSQL 17 database:
+
+```bash
+TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/mipoint_test \
+  bash scripts/test-ledger-schema.sh
+```
+
+The test harness applies the migrations to the supplied database, so use a disposable database.
+
+## Technology
 
 - Rust 2024 edition
 - Axum + Tokio
