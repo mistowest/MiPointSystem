@@ -3,8 +3,8 @@ mod db;
 pub mod history;
 mod http;
 pub mod identity;
-pub mod rewards;
 pub mod reconciliation;
+pub mod rewards;
 pub mod transactions;
 pub mod wallet;
 
