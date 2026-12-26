@@ -164,10 +164,15 @@ pub async fn reserve_wallet_purchase(
     .await?;
     let mut available = balances;
     for (bucket, amount) in held {
-        let Some((_, _, balance)) = available.iter_mut().find(|(candidate, _, _)| candidate == &bucket) else {
+        let Some((_, _, balance)) = available
+            .iter_mut()
+            .find(|(candidate, _, _)| candidate == &bucket)
+        else {
             return Err(PurchaseReservationError::LedgerAccountNotFound);
         };
-        *balance = balance.checked_sub(amount).ok_or(PurchaseReservationError::InsufficientFunds)?;
+        *balance = balance
+            .checked_sub(amount)
+            .ok_or(PurchaseReservationError::InsufficientFunds)?;
         if *balance < 0 {
             return Err(PurchaseReservationError::InsufficientFunds);
         }
@@ -235,18 +240,23 @@ pub async fn complete_wallet_purchase_reservation(
         .await?
         .ok_or(PurchaseReservationError::WalletNotFound)?;
 
-    let (amount, description, status, expires_at, existing_transaction): (i64, String, String, DateTime<Utc>, Option<Uuid>) =
-        sqlx::query_as(
-            "SELECT amount, description, status, expires_at, ledger_transaction_id
-               FROM wallet_purchase_reservations
-              WHERE id = $1 AND integration_id = $2
-              FOR UPDATE",
-        )
-        .bind(reservation_id)
-        .bind(integration_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(PurchaseReservationError::ReservationNotFound)?;
+    let (amount, description, status, expires_at, existing_transaction): (
+        i64,
+        String,
+        String,
+        DateTime<Utc>,
+        Option<Uuid>,
+    ) = sqlx::query_as(
+        "SELECT amount, description, status, expires_at, ledger_transaction_id
+           FROM wallet_purchase_reservations
+          WHERE id = $1 AND integration_id = $2
+          FOR UPDATE",
+    )
+    .bind(reservation_id)
+    .bind(integration_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(PurchaseReservationError::ReservationNotFound)?;
 
     if status == "committed" {
         let receipt = load_reservation_receipt(&mut tx, reservation_id, true).await?;
@@ -300,7 +310,10 @@ pub async fn complete_wallet_purchase_reservation(
     .bind(reservation_id)
     .fetch_all(&mut *tx)
     .await?;
-    let allocation_total: i128 = allocations.iter().map(|(_, _, amount)| i128::from(*amount)).sum();
+    let allocation_total: i128 = allocations
+        .iter()
+        .map(|(_, _, amount)| i128::from(*amount))
+        .sum();
     if allocation_total != i128::from(amount) {
         return Err(PurchaseReservationError::LedgerAccountNotFound);
     }
@@ -317,12 +330,11 @@ pub async fn complete_wallet_purchase_reservation(
     let idempotency_scope = format!("purchase-reservation:{reservation_id}");
     let idempotency_key = "complete";
 
-    let redemption_account_id: Uuid = sqlx::query_scalar(
-        "SELECT id FROM ledger_accounts WHERE code = 'SYS_MPT_REDEMPTION'",
-    )
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(PurchaseReservationError::LedgerAccountNotFound)?;
+    let redemption_account_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE code = 'SYS_MPT_REDEMPTION'")
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(PurchaseReservationError::LedgerAccountNotFound)?;
 
     let transaction_id: Uuid = sqlx::query_scalar(
         "INSERT INTO ledger_transactions
@@ -420,7 +432,11 @@ pub async fn release_wallet_purchase_reservation(
     .ok_or(PurchaseReservationError::ReservationNotFound)?;
 
     if status == "pending" {
-        let terminal_status = if expires_at <= Utc::now() { "expired" } else { "released" };
+        let terminal_status = if expires_at <= Utc::now() {
+            "expired"
+        } else {
+            "released"
+        };
         sqlx::query(
             "UPDATE wallet_purchase_reservations
                 SET status = $2, terminal_at = now(), updated_at = now()
@@ -466,14 +482,19 @@ async fn load_reservation_receipt(
     reservation_id: Uuid,
     replayed: bool,
 ) -> Result<PurchaseReservationReceipt, PurchaseReservationError> {
-    let (wallet_id, amount, status, expires_at, transaction_id): (Uuid, i64, String, DateTime<Utc>, Option<Uuid>) =
-        sqlx::query_as(
-            "SELECT wallet_id, amount, status, expires_at, ledger_transaction_id
-               FROM wallet_purchase_reservations WHERE id = $1",
-        )
-        .bind(reservation_id)
-        .fetch_one(&mut **tx)
-        .await?;
+    let (wallet_id, amount, status, expires_at, transaction_id): (
+        Uuid,
+        i64,
+        String,
+        DateTime<Utc>,
+        Option<Uuid>,
+    ) = sqlx::query_as(
+        "SELECT wallet_id, amount, status, expires_at, ledger_transaction_id
+           FROM wallet_purchase_reservations WHERE id = $1",
+    )
+    .bind(reservation_id)
+    .fetch_one(&mut **tx)
+    .await?;
     let allocations: Vec<(String, i64)> = sqlx::query_as(
         "SELECT bucket, amount FROM wallet_purchase_reservation_buckets
           WHERE reservation_id = $1",
@@ -508,9 +529,12 @@ fn allocate(
     amount: i64,
     balances: &[(String, Uuid, i64)],
 ) -> Result<Vec<(&'static str, Uuid, i64)>, PurchaseReservationError> {
-    let available = balances.iter().try_fold(0_i128, |total, (_, _, balance)| {
-        total.checked_add(i128::from(*balance))
-    }).ok_or(PurchaseReservationError::InsufficientFunds)?;
+    let available = balances
+        .iter()
+        .try_fold(0_i128, |total, (_, _, balance)| {
+            total.checked_add(i128::from(*balance))
+        })
+        .ok_or(PurchaseReservationError::InsufficientFunds)?;
     if available < i128::from(amount) {
         return Err(PurchaseReservationError::InsufficientFunds);
     }
@@ -533,15 +557,14 @@ fn allocate(
     Ok(allocation)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::identity::register_verified_identity;
     use crate::integrations::{CreateIntegration, IntegrationScope, create_integration};
     use crate::transactions::{
-        ApplyWalletTransaction, WalletBucket, WalletTransactionDirection,
-        WalletTransactionError, apply_wallet_transaction,
+        ApplyWalletTransaction, WalletBucket, WalletTransactionDirection, WalletTransactionError,
+        apply_wallet_transaction,
     };
 
     #[tokio::test]
