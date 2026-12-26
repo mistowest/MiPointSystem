@@ -426,9 +426,11 @@ mod tests {
             .await
             .expect("collect wallet response")
             .to_bytes();
-        assert!(String::from_utf8(wallet_body.to_vec())
-            .expect("wallet response is UTF-8")
-            .contains("\"purchased\":\"0\""));
+        assert!(
+            String::from_utf8(wallet_body.to_vec())
+                .expect("wallet response is UTF-8")
+                .contains("\"purchased\":\"0\"")
+        );
 
         apply_wallet_transaction(
             &pool,
@@ -465,9 +467,11 @@ mod tests {
             .await
             .expect("collect wallet history response")
             .to_bytes();
-        assert!(String::from_utf8(history_body.to_vec())
-            .expect("history response is UTF-8")
-            .contains("\"amount\":\"25\""));
+        assert!(
+            String::from_utf8(history_body.to_vec())
+                .expect("history response is UTF-8")
+                .contains("\"amount\":\"25\"")
+        );
 
         let invalid_cursor = app
             .clone()
