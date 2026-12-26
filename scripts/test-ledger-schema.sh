@@ -9,6 +9,7 @@ psql_cmd=(psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1)
 "${psql_cmd[@]}" -f "$root/migrations/0001_initial_schema.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0002_ledger_invariants.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0003_reward_mpt_allocations.sql"
+"${psql_cmd[@]}" -f "$root/migrations/0004_funded_earned_credit_guard.sql"
 
 user_id="00000000-0000-4000-8000-000000000001"
 wallet_id="00000000-0000-4000-8000-000000000002"
@@ -19,6 +20,7 @@ empty_tx="00000000-0000-4000-8000-000000000012"
 reward_funding_tx="00000000-0000-4000-8000-000000000020"
 reward_grant_tx="00000000-0000-4000-8000-000000000021"
 invalid_reward_grant_tx="00000000-0000-4000-8000-000000000022"
+unfunded_earned_tx="00000000-0000-4000-8000-000000000023"
 reward_allocation_id="00000000-0000-4000-8000-000000000030"
 earned_account_id="00000000-0000-4000-8000-000000000031"
 
@@ -204,6 +206,20 @@ INSERT INTO reward_mpt_allocation_movements
     (allocation_id, ledger_transaction_id, movement_type, amount)
 VALUES
     ('$reward_allocation_id', '$invalid_reward_grant_tx', 'grant', 10);
+COMMIT;
+"
+
+expect_failure "unfunded earned wallet credit" -c "
+BEGIN;
+INSERT INTO ledger_transactions
+    (id, idempotency_scope, idempotency_key, request_hash, transaction_type, description)
+VALUES
+    ('$unfunded_earned_tx', 'integration:legacy', 'unfunded-earned-credit',
+     decode(repeat('24', 32), 'hex'), 'legacy_reward', 'Must fail');
+INSERT INTO ledger_postings (transaction_id, account_id, amount)
+VALUES
+    ('$unfunded_earned_tx', (SELECT id FROM ledger_accounts WHERE code = 'SYS_REWARD_EXPENSE'), 10),
+    ('$unfunded_earned_tx', '$earned_account_id', -10);
 COMMIT;
 "
 
