@@ -625,4 +625,117 @@ mod tests {
 
         pool.close().await;
     }
+    #[tokio::test]
+    async fn wallet_purchase_route_spends_promotional_first_and_replays_idempotently() {
+        let Ok(database_url) = std::env::var("TEST_DATABASE_URL") else {
+            return;
+        };
+        let pool = PgPool::connect(&database_url)
+            .await
+            .expect("connect database");
+        let suffix = Uuid::new_v4().simple().to_string();
+        let platform = format!("purchase-test-{}", &suffix[..8]);
+        let external_user_id = format!("purchase-user-{suffix}");
+        let wallet = register_verified_identity(&pool, &platform, &external_user_id)
+            .await
+            .expect("register purchase test wallet");
+        let integration = create_integration(
+            &pool,
+            CreateIntegration {
+                name: "Wallet purchase integration".to_owned(),
+                platform,
+                scopes: vec![IntegrationScope::WalletWrite],
+                expires_at: None,
+            },
+        )
+        .await
+        .expect("create wallet-write integration");
+
+        for (bucket, amount, key) in [
+            (WalletBucket::Promotional, 70, "promo"),
+            (WalletBucket::Purchased, 100, "purchased"),
+        ] {
+            apply_wallet_transaction(
+                &pool,
+                ApplyWalletTransaction {
+                    wallet_id: wallet.wallet_id,
+                    bucket,
+                    direction: WalletTransactionDirection::Credit,
+                    amount,
+                    transaction_type: "test_credit".to_owned(),
+                    description: "Wallet purchase route fixture".to_owned(),
+                    idempotency_scope: format!("wallet-purchase-test-{suffix}"),
+                    idempotency_key: format!("{key}-{suffix}"),
+                },
+            )
+            .await
+            .expect("fund purchase test bucket");
+        }
+
+        let app = router(pool.clone());
+        let body = serde_json::json!({
+            "external_user_id": external_user_id,
+            "amount": 80,
+            "description": "Test ecosystem purchase",
+            "idempotency_key": format!("purchase-{suffix}")
+        });
+        let request_body = body.to_string();
+        let first = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/wallet/purchases")
+                    .header(AUTHORIZATION, format!("Bearer {}", integration.token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(request_body.clone()))
+                    .expect("build wallet purchase request"),
+            )
+            .await
+            .expect("execute wallet purchase");
+        assert_eq!(first.status(), StatusCode::OK);
+        let first_body = first
+            .into_body()
+            .collect()
+            .await
+            .expect("collect purchase response")
+            .to_bytes();
+        let first_text = String::from_utf8(first_body.to_vec()).expect("response is UTF-8");
+        assert!(first_text.contains("\"promotional_spent\":\"70\""));
+        assert!(first_text.contains("\"purchased_spent\":\"10\""));
+        assert!(first_text.contains("\"replayed\":false"));
+
+        let replay = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/wallet/purchases")
+                    .header(AUTHORIZATION, format!("Bearer {}", integration.token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(request_body))
+                    .expect("build purchase replay request"),
+            )
+            .await
+            .expect("execute purchase replay");
+        assert_eq!(replay.status(), StatusCode::OK);
+        let replay_body = replay
+            .into_body()
+            .collect()
+            .await
+            .expect("collect purchase replay response")
+            .to_bytes();
+        let replay_text = String::from_utf8(replay_body.to_vec()).expect("response is UTF-8");
+        assert!(replay_text.contains("\"promotional_spent\":\"70\""));
+        assert!(replay_text.contains("\"purchased_spent\":\"10\""));
+        assert!(replay_text.contains("\"replayed\":true"));
+
+        let balance = crate::wallet::get_wallet_balance(&pool, wallet.wallet_id)
+            .await
+            .expect("read wallet after purchase");
+        assert_eq!(balance.promotional, 0);
+        assert_eq!(balance.purchased, 90);
+        assert_eq!(balance.total, 90);
+        pool.close().await;
+    }
+
 }
