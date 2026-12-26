@@ -109,14 +109,16 @@ pub fn router(pool: PgPool) -> Router {
         .route("/ready", get(readiness))
         .nest("/v1", protected_api)
         .with_state(state)
-        .layer(TraceLayer::new_for_http().make_span_with(|request: &Request<Body>| {
-            tracing::info_span!(
-                "http_request",
-                method = %request.method(),
-                path = %request.uri().path(),
-                version = ?request.version()
-            )
-        }))
+        .layer(
+            TraceLayer::new_for_http().make_span_with(|request: &Request<Body>| {
+                tracing::info_span!(
+                    "http_request",
+                    method = %request.method(),
+                    path = %request.uri().path(),
+                    version = ?request.version()
+                )
+            }),
+        )
 }
 
 async fn health() -> Json<HealthResponse> {
