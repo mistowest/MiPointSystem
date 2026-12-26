@@ -145,6 +145,49 @@ async fn current_integration(
     })
 }
 
+async fn current_wallet(
+    State(state): State<AppState>,
+    Extension(integration): Extension<AuthenticatedIntegration>,
+    Query(query): Query<WalletLookupQuery>,
+) -> Result<Json<WalletResponse>, (StatusCode, Json<ApiErrorResponse>)> {
+    if integration
+        .require_scope(IntegrationScope::WalletRead)
+        .is_err()
+    {
+        return Err(api_error(StatusCode::FORBIDDEN, "insufficient_scope"));
+    }
+
+    let Some(platform) = integration.platform.as_deref() else {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "integration_platform_not_configured",
+        ));
+    };
+
+    match get_wallet_balance_by_identity(&state.db, platform, &query.external_user_id).await {
+        Ok(balance) => Ok(Json(WalletResponse {
+            status: balance.wallet_status,
+            purchased: balance.purchased,
+            earned: balance.earned,
+            promotional: balance.promotional,
+            total: balance.total,
+        })),
+        Err(WalletQueryError::InvalidExternalUserId) => {
+            Err(api_error(StatusCode::BAD_REQUEST, "invalid_external_user_id"))
+        }
+        Err(WalletQueryError::WalletNotFound) => {
+            Err(api_error(StatusCode::NOT_FOUND, "wallet_not_found"))
+        }
+        Err(error) => {
+            tracing::error!(%error, "wallet balance query failed");
+            Err(api_error(StatusCode::SERVICE_UNAVAILABLE, "wallet_unavailable"))
+        }
+    }
+}
+
+fn api_error(status: StatusCode, error: &'static str) -> (StatusCode, Json<ApiErrorResponse>) {
+    (status, Json(ApiErrorResponse { error }))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
