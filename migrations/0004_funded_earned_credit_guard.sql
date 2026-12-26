@@ -1,5 +1,6 @@
--- Prevent unfunded credits to the earned wallet bucket.
--- New earned liabilities must be backed by a debit to the finite reward treasury.
+-- Prevent earned wallet credits from bypassing funded reward allocations.
+-- Every new earned liability must be backed by both treasury capacity and an
+-- immutable grant movement linked to the same ledger transaction.
 BEGIN;
 
 CREATE FUNCTION reward_require_funded_earned_credit()
@@ -13,6 +14,9 @@ DECLARE
     treasury_count BIGINT;
     earned_credit_total NUMERIC;
     treasury_debit_total NUMERIC;
+    allocation_movement_count BIGINT;
+    grant_movement_count BIGINT;
+    grant_movement_total NUMERIC;
 BEGIN
     target_transaction_id := NEW.transaction_id;
 
@@ -44,13 +48,24 @@ BEGIN
         RETURN NULL;
     END IF;
 
+    SELECT
+        count(*),
+        count(*) FILTER (WHERE movement_type = 'grant'),
+        COALESCE(sum(amount) FILTER (WHERE movement_type = 'grant'), 0)
+      INTO allocation_movement_count, grant_movement_count, grant_movement_total
+      FROM reward_mpt_allocation_movements
+     WHERE ledger_transaction_id = target_transaction_id;
+
     IF posting_count <> 2
        OR earned_credit_count <> 1
        OR treasury_count <> 1
        OR earned_credit_total <= 0
-       OR treasury_debit_total <> earned_credit_total THEN
+       OR treasury_debit_total <> earned_credit_total
+       OR allocation_movement_count <> 1
+       OR grant_movement_count <> 1
+       OR grant_movement_total <> earned_credit_total THEN
         RAISE EXCEPTION
-            'earned wallet credits must be fully backed by SYS_REWARD_TREASURY'
+            'earned wallet credits must consume a funded reward allocation'
             USING ERRCODE = '23514';
     END IF;
 
