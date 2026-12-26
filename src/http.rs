@@ -233,6 +233,7 @@ mod tests {
         assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
 
         let authenticated = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .uri("/v1/integration")
