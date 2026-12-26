@@ -151,11 +151,11 @@ pub fn router(pool: PgPool) -> Router {
             post(create_wallet_purchase_reservation),
         )
         .route(
-            "/wallet/reservations/:reservation_id/complete",
+            "/wallet/reservations/{reservation_id}/complete",
             post(complete_wallet_purchase),
         )
         .route(
-            "/wallet/reservations/:reservation_id/cancel",
+            "/wallet/reservations/{reservation_id}/cancel",
             post(cancel_wallet_purchase),
         )
         .route_layer(middleware::from_fn_with_state(pool, authenticate_request));
