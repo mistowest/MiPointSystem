@@ -52,7 +52,7 @@ CREATE INDEX idx_wallet_purchase_reservation_buckets_account
 CREATE FUNCTION wallet_purchase_reservation_assert_funded()
 RETURNS trigger
 LANGUAGE plpgsql
-AS $
+AS $reservation_funded$
 DECLARE
     target_reservation_id UUID;
     expected_amount BIGINT;
@@ -86,7 +86,7 @@ BEGIN
 
     RETURN NULL;
 END;
-$;
+$reservation_funded$;
 
 CREATE CONSTRAINT TRIGGER wallet_purchase_reservation_amount_funded
 AFTER INSERT ON wallet_purchase_reservations
@@ -145,12 +145,12 @@ EXECUTE FUNCTION wallet_purchase_reservation_protect();
 CREATE FUNCTION wallet_purchase_reservations_reject_truncate()
 RETURNS trigger
 LANGUAGE plpgsql
-AS $
+AS $reservation_truncate$
 BEGIN
     RAISE EXCEPTION 'purchase reservations cannot be truncated'
         USING ERRCODE = '55000';
 END;
-$;
+$reservation_truncate$;
 
 CREATE TRIGGER wallet_purchase_reservations_no_truncate
 BEFORE TRUNCATE ON wallet_purchase_reservations
