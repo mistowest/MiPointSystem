@@ -229,24 +229,11 @@ pub async fn complete_wallet_purchase_reservation(
     .await?
     .ok_or(PurchaseReservationError::ReservationNotFound)?;
 
-    let wallet_status: Option<(String, String)> = sqlx::query_as(
-        "SELECT wallet.status, owner.status
-           FROM wallets AS wallet
-           JOIN users AS owner ON owner.id = wallet.user_id
-          WHERE wallet.id = $1
-          FOR UPDATE OF wallet, owner",
-    )
-    .bind(wallet_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let (wallet_status, user_status) =
-        wallet_status.ok_or(PurchaseReservationError::WalletNotFound)?;
-    if wallet_status != "active" {
-        return Err(PurchaseReservationError::WalletInactive);
-    }
-    if user_status != "active" {
-        return Err(PurchaseReservationError::UserUnavailable);
-    }
+    sqlx::query("SELECT id FROM wallets WHERE id = $1 FOR UPDATE")
+        .bind(wallet_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(PurchaseReservationError::WalletNotFound)?;
 
     let (amount, description, status, expires_at, existing_transaction): (i64, String, String, DateTime<Utc>, Option<Uuid>) =
         sqlx::query_as(
@@ -283,6 +270,25 @@ pub async fn complete_wallet_purchase_reservation(
     }
     if existing_transaction.is_some() {
         return Err(PurchaseReservationError::ReservationNotPending);
+    }
+
+    let wallet_status: Option<(String, String)> = sqlx::query_as(
+        "SELECT wallet.status, owner.status
+           FROM wallets AS wallet
+           JOIN users AS owner ON owner.id = wallet.user_id
+          WHERE wallet.id = $1
+          FOR UPDATE OF wallet, owner",
+    )
+    .bind(wallet_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (wallet_status, user_status) =
+        wallet_status.ok_or(PurchaseReservationError::WalletNotFound)?;
+    if wallet_status != "active" {
+        return Err(PurchaseReservationError::WalletInactive);
+    }
+    if user_status != "active" {
+        return Err(PurchaseReservationError::UserUnavailable);
     }
 
     let allocations: Vec<(String, Uuid, i64)> = sqlx::query_as(
