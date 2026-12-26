@@ -1,0 +1,369 @@
+use sqlx::{PgPool, Postgres, Transaction};
+use thiserror::Error;
+use uuid::Uuid;
+
+/// Provenance bucket of a wallet balance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WalletBucket {
+    Purchased,
+    Earned,
+    Promotional,
+}
+
+impl WalletBucket {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Purchased => "purchased",
+            Self::Earned => "earned",
+            Self::Promotional => "promotional",
+        }
+    }
+
+    fn credit_account_code(self) -> &'static str {
+        match self {
+            Self::Purchased => "SYS_MPT_ISSUANCE",
+            Self::Earned => "SYS_REWARD_EXPENSE",
+            Self::Promotional => "SYS_PROMO_EXPENSE",
+        }
+    }
+}
+
+/// Direction of a single wallet movement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WalletTransactionDirection {
+    Credit,
+    Debit,
+}
+
+impl WalletTransactionDirection {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Credit => "credit",
+            Self::Debit => "debit",
+        }
+    }
+}
+
+/// A single-bucket movement request. Amount is always a positive integer MPT.
+#[derive(Debug, Clone)]
+pub struct ApplyWalletTransaction {
+    pub wallet_id: Uuid,
+    pub bucket: WalletBucket,
+    pub direction: WalletTransactionDirection,
+    pub amount: i64,
+    pub transaction_type: String,
+    pub description: String,
+    pub idempotency_scope: String,
+    pub idempotency_key: String,
+}
+
+/// Receipt for a committed movement or an identical idempotent replay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WalletTransactionReceipt {
+    pub transaction_id: Uuid,
+    pub wallet_id: Uuid,
+    pub bucket: WalletBucket,
+    pub direction: WalletTransactionDirection,
+    pub amount: i64,
+    pub replayed: bool,
+}
+
+#[derive(Debug, Error)]
+pub enum WalletTransactionError {
+    #[error("amount must be greater than zero")]
+    InvalidAmount,
+    #[error("transaction type, description, idempotency scope and key are required")]
+    InvalidRequest,
+    #[error("wallet does not exist")]
+    WalletNotFound,
+    #[error("wallet is not active")]
+    WalletInactive,
+    #[error("wallet has insufficient funds in the selected bucket")]
+    InsufficientFunds,
+    #[error("idempotency key was already used for a different request")]
+    IdempotencyConflict,
+    #[error("required ledger account was not found")]
+    LedgerAccountNotFound,
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+}
+
+/// Applies one atomic credit or debit to a specific wallet bucket.
+///
+/// The wallet projection and immutable double-entry ledger are updated in the
+/// same PostgreSQL transaction. Callers must choose the bucket explicitly;
+/// spending-allocation policy belongs in a higher-level service.
+pub async fn apply_wallet_transaction(
+    pool: &PgPool,
+    request: ApplyWalletTransaction,
+) -> Result<WalletTransactionReceipt, WalletTransactionError> {
+    validate_request(&request)?;
+
+    let mut tx = pool.begin().await?;
+    let request_hash = request_hash(&mut tx, &request).await?;
+
+    // Serialize a scope/key pair even when two callers target different wallets.
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended(jsonb_build_array($1, $2)::text, 0))",
+    )
+    .bind(&request.idempotency_scope)
+    .bind(&request.idempotency_key)
+    .execute(&mut *tx)
+    .await?;
+
+    if let Some((transaction_id, stored_hash)) = sqlx::query_as::<_, (Uuid, Vec<u8>)>(
+        "SELECT id, request_hash
+           FROM ledger_transactions
+          WHERE idempotency_scope = $1 AND idempotency_key = $2",
+    )
+    .bind(&request.idempotency_scope)
+    .bind(&request.idempotency_key)
+    .fetch_optional(&mut *tx)
+    .await?
+    {
+        if stored_hash != request_hash {
+            return Err(WalletTransactionError::IdempotencyConflict);
+        }
+
+        tx.commit().await?;
+        return Ok(receipt(&request, transaction_id, true));
+    }
+
+    let wallet_status: Option<String> =
+        sqlx::query_scalar("SELECT status FROM wallets WHERE id = $1 FOR UPDATE")
+            .bind(request.wallet_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+
+    match wallet_status.as_deref() {
+        None => return Err(WalletTransactionError::WalletNotFound),
+        Some("active") => {}
+        Some(_) => return Err(WalletTransactionError::WalletInactive),
+    }
+
+    let (wallet_account_id, current_balance): (Uuid, i64) = sqlx::query_as(
+        "SELECT account_id, balance
+           FROM wallet_balances
+          WHERE wallet_id = $1 AND bucket = $2
+          FOR UPDATE",
+    )
+    .bind(request.wallet_id)
+    .bind(request.bucket.as_str())
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(WalletTransactionError::LedgerAccountNotFound)?;
+
+    if request.direction == WalletTransactionDirection::Debit
+        && current_balance < request.amount
+    {
+        return Err(WalletTransactionError::InsufficientFunds);
+    }
+
+    let system_account_code = match request.direction {
+        WalletTransactionDirection::Credit => request.bucket.credit_account_code(),
+        WalletTransactionDirection::Debit => "SYS_MPT_REDEMPTION",
+    };
+
+    let system_account_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE code = $1")
+            .bind(system_account_code)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(WalletTransactionError::LedgerAccountNotFound)?;
+
+    let signed_amount = match request.direction {
+        WalletTransactionDirection::Credit => request.amount,
+        WalletTransactionDirection::Debit => -request.amount,
+    };
+
+    let transaction_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO ledger_transactions
+            (idempotency_key, idempotency_scope, request_hash, transaction_type, description)
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING id",
+    )
+    .bind(&request.idempotency_key)
+    .bind(&request.idempotency_scope)
+    .bind(&request_hash)
+    .bind(&request.transaction_type)
+    .bind(&request.description)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO ledger_postings (transaction_id, account_id, amount)
+         VALUES ($1, $2, $3), ($1, $4, $5)",
+    )
+    .bind(transaction_id)
+    .bind(wallet_account_id)
+    .bind(signed_amount)
+    .bind(system_account_id)
+    .bind(-signed_amount)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "UPDATE wallet_balances
+            SET balance = balance + $3,
+                updated_at = now()
+          WHERE wallet_id = $1 AND bucket = $2",
+    )
+    .bind(request.wallet_id)
+    .bind(request.bucket.as_str())
+    .bind(signed_amount)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    Ok(receipt(&request, transaction_id, false))
+}
+
+fn validate_request(request: &ApplyWalletTransaction) -> Result<(), WalletTransactionError> {
+    if request.amount <= 0 {
+        return Err(WalletTransactionError::InvalidAmount);
+    }
+
+    if request.transaction_type.trim().is_empty()
+        || request.description.trim().is_empty()
+        || request.idempotency_scope.trim().is_empty()
+        || request.idempotency_key.trim().is_empty()
+    {
+        return Err(WalletTransactionError::InvalidRequest);
+    }
+
+    Ok(())
+}
+
+async fn request_hash(
+    tx: &mut Transaction<'_, Postgres>,
+    request: &ApplyWalletTransaction,
+) -> Result<Vec<u8>, WalletTransactionError> {
+    let hash: Vec<u8> = sqlx::query_scalar(
+        "SELECT digest(
+            convert_to(
+                jsonb_build_array($1::text, $2, $3, $4, $5, $6, $7)::text,
+                'UTF8'
+            ),
+            'sha256'
+        )",
+    )
+    .bind(request.wallet_id)
+    .bind(request.bucket.as_str())
+    .bind(request.direction.as_str())
+    .bind(request.amount)
+    .bind(&request.transaction_type)
+    .bind(&request.description)
+    .bind(request.idempotency_scope.trim())
+    .fetch_one(&mut **tx)
+    .await?;
+
+    Ok(hash)
+}
+
+fn receipt(
+    request: &ApplyWalletTransaction,
+    transaction_id: Uuid,
+    replayed: bool,
+) -> WalletTransactionReceipt {
+    WalletTransactionReceipt {
+        transaction_id,
+        wallet_id: request.wallet_id,
+        bucket: request.bucket,
+        direction: request.direction,
+        amount: request.amount,
+        replayed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn movements_are_atomic_idempotent_and_cannot_overdraw_a_bucket() {
+        let Ok(database_url) = std::env::var("TEST_DATABASE_URL") else {
+            return;
+        };
+
+        let pool = PgPool::connect(&database_url)
+            .await
+            .expect("connect to integration database");
+        let suffix = Uuid::new_v4().simple().to_string();
+        let platform = format!("transaction-test-{}", &suffix[..8]);
+        let external_id = format!("transaction-user-{suffix}");
+        let provisioned =
+            crate::identity::register_verified_identity(&pool, &platform, &external_id)
+                .await
+                .expect("provision test wallet");
+
+        let make_request = |direction, amount, key: String| ApplyWalletTransaction {
+            wallet_id: provisioned.wallet_id,
+            bucket: WalletBucket::Purchased,
+            direction,
+            amount,
+            transaction_type: "test_adjustment".to_owned(),
+            description: "Transaction service integration test".to_owned(),
+            idempotency_scope: format!("transaction-test-{suffix}"),
+            idempotency_key: key,
+        };
+
+        let credit = make_request(
+            WalletTransactionDirection::Credit,
+            100,
+            format!("credit-{suffix}"),
+        );
+        let first = apply_wallet_transaction(&pool, credit.clone())
+            .await
+            .expect("credit wallet");
+        assert!(!first.replayed);
+
+        let replay = apply_wallet_transaction(&pool, credit)
+            .await
+            .expect("replay identical credit");
+        assert!(replay.replayed);
+        assert_eq!(replay.transaction_id, first.transaction_id);
+
+        let changed_request = make_request(
+            WalletTransactionDirection::Credit,
+            101,
+            format!("credit-{suffix}"),
+        );
+        let conflict = apply_wallet_transaction(&pool, changed_request).await;
+        assert!(matches!(
+            conflict,
+            Err(WalletTransactionError::IdempotencyConflict)
+        ));
+
+        let debit = make_request(
+            WalletTransactionDirection::Debit,
+            40,
+            format!("debit-{suffix}"),
+        );
+        apply_wallet_transaction(&pool, debit)
+            .await
+            .expect("debit wallet");
+
+        let overdraft = make_request(
+            WalletTransactionDirection::Debit,
+            61,
+            format!("overdraft-{suffix}"),
+        );
+        let insufficient = apply_wallet_transaction(&pool, overdraft).await;
+        assert!(matches!(
+            insufficient,
+            Err(WalletTransactionError::InsufficientFunds)
+        ));
+
+        let balance: i64 = sqlx::query_scalar(
+            "SELECT balance FROM wallet_balances WHERE wallet_id = $1 AND bucket = 'purchased'",
+        )
+        .bind(provisioned.wallet_id)
+        .fetch_one(&pool)
+        .await
+        .expect("read final purchased balance");
+        assert_eq!(balance, 60);
+
+        pool.close().await;
+    }
+}
