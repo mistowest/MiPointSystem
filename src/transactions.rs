@@ -454,7 +454,7 @@ pub async fn apply_wallet_purchase(
               WHERE wallet_id = $1 AND bucket = $2",
         )
         .bind(request.wallet_id)
-        .bind(bucket)
+        .bind(*bucket)
         .bind(amount)
         .execute(&mut *tx)
         .await?;
