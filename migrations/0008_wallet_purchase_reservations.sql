@@ -37,11 +37,13 @@ CREATE INDEX idx_wallet_purchase_reservations_wallet_pending
 
 CREATE TABLE wallet_purchase_reservation_buckets (
     reservation_id UUID NOT NULL REFERENCES wallet_purchase_reservations(id),
+    wallet_id UUID NOT NULL REFERENCES wallets(id),
     bucket TEXT NOT NULL CHECK (bucket IN ('promotional', 'earned', 'purchased')),
     account_id UUID NOT NULL,
     amount BIGINT NOT NULL CHECK (amount > 0),
     PRIMARY KEY (reservation_id, bucket),
-    FOREIGN KEY (account_id) REFERENCES ledger_accounts(id)
+    FOREIGN KEY (account_id, wallet_id, bucket)
+        REFERENCES ledger_accounts(id, owner_wallet_id, bucket)
 );
 
 CREATE INDEX idx_wallet_purchase_reservation_buckets_account
@@ -88,6 +90,21 @@ CREATE TRIGGER wallet_purchase_reservations_protect
 BEFORE UPDATE OR DELETE ON wallet_purchase_reservations
 FOR EACH ROW
 EXECUTE FUNCTION wallet_purchase_reservation_protect();
+
+CREATE FUNCTION wallet_purchase_reservations_reject_truncate()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $
+BEGIN
+    RAISE EXCEPTION 'purchase reservations cannot be truncated'
+        USING ERRCODE = '55000';
+END;
+$;
+
+CREATE TRIGGER wallet_purchase_reservations_no_truncate
+BEFORE TRUNCATE ON wallet_purchase_reservations
+FOR EACH STATEMENT
+EXECUTE FUNCTION wallet_purchase_reservations_reject_truncate();
 
 CREATE FUNCTION wallet_purchase_reservation_buckets_immutable()
 RETURNS trigger
