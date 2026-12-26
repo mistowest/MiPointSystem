@@ -5,7 +5,7 @@ use axum::{
     http::{Request, StatusCode, header::AUTHORIZATION},
     middleware::{self, Next},
     response::Response,
-    routing::get,
+    routing::{get, post},
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -14,6 +14,7 @@ use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
 use crate::history::{TransactionCursor, WalletHistoryError, get_wallet_transaction_history};
+use crate::transactions::{ApplyWalletPurchase, WalletTransactionError, apply_wallet_purchase};
 use crate::integrations::{
     AuthenticatedIntegration, IntegrationAuthError, IntegrationScope, authenticate_integration,
 };
@@ -45,6 +46,14 @@ struct IntegrationResponse {
 }
 
 #[derive(Deserialize)]
+struct WalletPurchaseRequest {
+    external_user_id: String,
+    amount: i64,
+    description: String,
+    idempotency_key: String,
+}
+
+#[derive(Deserialize)]
 struct WalletLookupQuery {
     external_user_id: String,
 }
@@ -67,6 +76,16 @@ struct WalletResponse {
     earned: String,
     promotional: String,
     total: String,
+}
+
+#[derive(Serialize)]
+struct WalletPurchaseResponse {
+    transaction_id: Uuid,
+    amount: String,
+    promotional_spent: String,
+    earned_spent: String,
+    purchased_spent: String,
+    replayed: bool,
 }
 
 #[derive(Serialize)]
@@ -101,6 +120,7 @@ pub fn router(pool: PgPool) -> Router {
         .route("/integration", get(current_integration))
         .route("/wallet", get(current_wallet))
         .route("/wallet/history", get(wallet_history))
+        .route("/wallet/purchases", post(create_wallet_purchase))
         .route_layer(middleware::from_fn_with_state(pool, authenticate_request));
 
     Router::new()
@@ -231,6 +251,80 @@ async fn current_wallet(
             ))
         }
     }
+}
+
+async fn create_wallet_purchase(
+    State(state): State<AppState>,
+    Extension(integration): Extension<AuthenticatedIntegration>,
+    Json(request): Json<WalletPurchaseRequest>,
+) -> Result<Json<WalletPurchaseResponse>, (StatusCode, Json<ApiErrorResponse>)> {
+    if integration
+        .require_scope(IntegrationScope::WalletWrite)
+        .is_err()
+    {
+        return Err(api_error(StatusCode::FORBIDDEN, "insufficient_scope"));
+    }
+
+    let Some(platform) = integration.platform.as_deref() else {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "integration_platform_not_configured",
+        ));
+    };
+
+    let wallet = match get_wallet_by_identity(&state.db, platform, &request.external_user_id).await {
+        Ok(wallet) => wallet,
+        Err(WalletQueryError::InvalidExternalUserId) => {
+            return Err(api_error(StatusCode::BAD_REQUEST, "invalid_external_user_id"));
+        }
+        Err(WalletQueryError::WalletNotFound) => {
+            return Err(api_error(StatusCode::NOT_FOUND, "wallet_not_found"));
+        }
+        Err(error) => {
+            tracing::error!(%error, "wallet purchase identity lookup failed");
+            return Err(api_error(StatusCode::SERVICE_UNAVAILABLE, "wallet_unavailable"));
+        }
+    };
+
+    let receipt = match apply_wallet_purchase(
+        &state.db,
+        ApplyWalletPurchase {
+            wallet_id: wallet.wallet_id,
+            amount: request.amount,
+            description: request.description,
+            idempotency_scope: format!("integration:{}", integration.integration_id),
+            idempotency_key: request.idempotency_key,
+        },
+    )
+    .await
+    {
+        Ok(receipt) => receipt,
+        Err(WalletTransactionError::InvalidAmount | WalletTransactionError::InvalidRequest) => {
+            return Err(api_error(StatusCode::BAD_REQUEST, "invalid_purchase"));
+        }
+        Err(WalletTransactionError::InsufficientFunds) => {
+            return Err(api_error(StatusCode::CONFLICT, "insufficient_funds"));
+        }
+        Err(WalletTransactionError::WalletInactive | WalletTransactionError::UserUnavailable) => {
+            return Err(api_error(StatusCode::CONFLICT, "wallet_unavailable"));
+        }
+        Err(WalletTransactionError::IdempotencyConflict) => {
+            return Err(api_error(StatusCode::CONFLICT, "idempotency_conflict"));
+        }
+        Err(error) => {
+            tracing::error!(%error, "wallet purchase failed");
+            return Err(api_error(StatusCode::SERVICE_UNAVAILABLE, "purchase_unavailable"));
+        }
+    };
+
+    Ok(Json(WalletPurchaseResponse {
+        transaction_id: receipt.transaction_id,
+        amount: receipt.amount.to_string(),
+        promotional_spent: receipt.promotional_spent.to_string(),
+        earned_spent: receipt.earned_spent.to_string(),
+        purchased_spent: receipt.purchased_spent.to_string(),
+        replayed: receipt.replayed,
+    }))
 }
 
 fn api_error(status: StatusCode, error: &'static str) -> (StatusCode, Json<ApiErrorResponse>) {
