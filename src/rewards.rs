@@ -558,9 +558,12 @@ mod tests {
         let second = tokio::spawn(async move { grant_reward(&pool_b, request_b).await });
         let first = first.await.expect("first grant task must not panic");
         let second = second.await.expect("second grant task must not panic");
+        let successful = [first.is_ok(), second.is_ok()]
+            .into_iter()
+            .filter(|succeeded| *succeeded)
+            .count();
         assert_eq!(
-            usize::from(first.is_ok()) + usize::from(second.is_ok()),
-            1,
+            successful, 1,
             "only one concurrent grant may consume the remaining 60 MPT"
         );
         let rejected = if first.is_err() { first } else { second };
