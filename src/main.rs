@@ -1,7 +1,7 @@
 mod config;
 mod db;
-mod http;
 pub mod history;
+mod http;
 pub mod identity;
 pub mod wallet;
 
