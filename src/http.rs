@@ -351,7 +351,10 @@ async fn complete_wallet_purchase(
     Extension(integration): Extension<AuthenticatedIntegration>,
     Path(reservation_id): Path<Uuid>,
 ) -> Result<Json<WalletPurchaseReservationResponse>, (StatusCode, Json<ApiErrorResponse>)> {
-    if integration.require_scope(IntegrationScope::WalletWrite).is_err() {
+    if integration
+        .require_scope(IntegrationScope::WalletWrite)
+        .is_err()
+    {
         return Err(api_error(StatusCode::FORBIDDEN, "insufficient_scope"));
     }
     let receipt =
@@ -366,7 +369,10 @@ async fn cancel_wallet_purchase(
     Extension(integration): Extension<AuthenticatedIntegration>,
     Path(reservation_id): Path<Uuid>,
 ) -> Result<Json<WalletPurchaseReservationResponse>, (StatusCode, Json<ApiErrorResponse>)> {
-    if integration.require_scope(IntegrationScope::WalletWrite).is_err() {
+    if integration
+        .require_scope(IntegrationScope::WalletWrite)
+        .is_err()
+    {
         return Err(api_error(StatusCode::FORBIDDEN, "insufficient_scope"));
     }
     let receipt =
