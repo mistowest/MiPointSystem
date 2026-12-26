@@ -388,7 +388,7 @@ mod tests {
         assert_eq!(authenticated.status(), StatusCode::OK);
 
         let external_user_id = format!("http-user-{}", Uuid::new_v4());
-        register_verified_identity(&pool, "http-test", &external_user_id)
+        let wallet = register_verified_identity(&pool, "http-test", &external_user_id)
             .await
             .expect("register platform-bound wallet identity");
         let wallet_response = app
@@ -404,9 +404,6 @@ mod tests {
             .expect("execute wallet request");
         assert_eq!(wallet_response.status(), StatusCode::OK);
 
-        let wallet = register_verified_identity(&pool, "http-test", &external_user_id)
-            .await
-            .expect("resolve history test wallet");
         apply_wallet_transaction(
             &pool,
             ApplyWalletTransaction {
