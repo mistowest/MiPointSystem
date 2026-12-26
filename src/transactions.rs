@@ -383,29 +383,7 @@ pub async fn apply_wallet_purchase(
         return Err(WalletTransactionError::LedgerAccountNotFound);
     }
 
-    let available = balances.iter().try_fold(0_i128, |total, (_, _, balance)| {
-        total.checked_add(i128::from(*balance))
-    }).ok_or(WalletTransactionError::InsufficientFunds)?;
-    if available < i128::from(request.amount) {
-        return Err(WalletTransactionError::InsufficientFunds);
-    }
-
-    let mut remaining = request.amount;
-    let mut consumed = Vec::with_capacity(3);
-    for bucket in ["promotional", "earned", "purchased"] {
-        let (_, account_id, balance) = balances
-            .iter()
-            .find(|(candidate, _, _)| candidate == bucket)
-            .ok_or(WalletTransactionError::LedgerAccountNotFound)?;
-        let amount = remaining.min(*balance);
-        if amount > 0 {
-            consumed.push((bucket, *account_id, amount));
-            remaining -= amount;
-        }
-    }
-    if remaining != 0 {
-        return Err(WalletTransactionError::InsufficientFunds);
-    }
+    let consumed = allocate_purchase_amount(request.amount, &balances)?;
 
     let redemption_account_id: Uuid =
         sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE code = 'SYS_MPT_REDEMPTION'")
@@ -482,6 +460,39 @@ pub async fn apply_wallet_purchase(
     Ok(receipt)
 }
 
+fn allocate_purchase_amount(
+    amount: i64,
+    balances: &[(String, Uuid, i64)],
+) -> Result<Vec<(&'static str, Uuid, i64)>, WalletTransactionError> {
+    let available = balances
+        .iter()
+        .try_fold(0_i128, |total, (_, _, balance)| {
+            total.checked_add(i128::from(*balance))
+        })
+        .ok_or(WalletTransactionError::InsufficientFunds)?;
+    if available < i128::from(amount) {
+        return Err(WalletTransactionError::InsufficientFunds);
+    }
+
+    let mut remaining = amount;
+    let mut consumed = Vec::with_capacity(3);
+    for bucket in ["promotional", "earned", "purchased"] {
+        let (_, account_id, balance) = balances
+            .iter()
+            .find(|(candidate, _, _)| candidate == bucket)
+            .ok_or(WalletTransactionError::LedgerAccountNotFound)?;
+        let spent = remaining.min(*balance);
+        if spent > 0 {
+            consumed.push((bucket, *account_id, spent));
+            remaining -= spent;
+        }
+    }
+    if remaining != 0 {
+        return Err(WalletTransactionError::InsufficientFunds);
+    }
+    Ok(consumed)
+}
+
 fn validate_request(request: &ApplyWalletTransaction) -> Result<(), WalletTransactionError> {
     if request.amount <= 0 {
         return Err(WalletTransactionError::InvalidAmount);
@@ -542,6 +553,34 @@ fn receipt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn purchase_consumes_promotional_then_earned_then_purchased() {
+        let promotional = Uuid::new_v4();
+        let earned = Uuid::new_v4();
+        let purchased = Uuid::new_v4();
+        let balances = vec![
+            ("purchased".to_owned(), purchased, 300),
+            ("earned".to_owned(), earned, 80),
+            ("promotional".to_owned(), promotional, 70),
+        ];
+
+        let consumed = allocate_purchase_amount(250, &balances)
+            .expect("combined wallet balance covers purchase");
+
+        assert_eq!(
+            consumed,
+            vec![
+                ("promotional", promotional, 70),
+                ("earned", earned, 80),
+                ("purchased", purchased, 100),
+            ]
+        );
+        assert!(matches!(
+            allocate_purchase_amount(451, &balances),
+            Err(WalletTransactionError::InsufficientFunds)
+        ));
+    }
 
     #[tokio::test]
     async fn movements_are_atomic_idempotent_and_cannot_overdraw_a_bucket() {
