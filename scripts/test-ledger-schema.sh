@@ -90,7 +90,7 @@ VALUES
     ('$reward_allocation_id', '$reward_grant_tx', 'grant', 40);
 COMMIT;
 
-DO $$
+DO \$\$
 BEGIN
     IF (SELECT remaining_amount FROM reward_mpt_allocations
          WHERE id = '$reward_allocation_id') <> 60 THEN
@@ -106,7 +106,7 @@ BEGIN
         RAISE EXCEPTION 'reward treasury ledger balance did not reconcile';
     END IF;
 END;
-$$;
+\$\$;
 SQL
 
 expect_failure() {
