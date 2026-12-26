@@ -219,11 +219,13 @@ mod tests {
         let pool = PgPool::connect(&database_url)
             .await
             .expect("connect to integration database");
-        sqlx::migrate!("./migrations")
-            .run(&pool)
+        // CI applies the SQL migrations with scripts/test-ledger-schema.sh
+        // before running this test. Keep this test on that same migrated DB.
+        sqlx::query("SELECT 1 FROM wallet_balances LIMIT 0")
+            .execute(&pool)
             .await
-            .expect("apply database migrations");
-
+            .expect("integration database must be migrated");
+        
         let suffix = Uuid::new_v4().simple().to_string();
         let platform = format!("test-{}", &suffix[..12]);
         let external_id = format!("user-{}", &suffix);
