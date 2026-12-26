@@ -110,6 +110,14 @@ BEGIN
          WHERE la.code = 'SYS_REWARD_TREASURY') <> 60 THEN
         RAISE EXCEPTION 'reward treasury ledger balance did not reconcile';
     END IF;
+    IF (SELECT remaining_after FROM reward_mpt_allocation_movements
+         WHERE ledger_transaction_id = '$reward_funding_tx') <> 100 THEN
+        RAISE EXCEPTION 'funding movement snapshot did not remain immutable';
+    END IF;
+    IF (SELECT remaining_after FROM reward_mpt_allocation_movements
+         WHERE ledger_transaction_id = '$reward_grant_tx') <> 60 THEN
+        RAISE EXCEPTION 'grant movement snapshot did not reconcile';
+    END IF;
 END;
 \$\$;
 SQL
