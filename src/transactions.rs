@@ -242,6 +242,246 @@ pub async fn apply_wallet_transaction(
     Ok(receipt(&request, transaction_id, false))
 }
 
+/// A purchase debit that consumes promotional, earned, then purchased MPT.
+#[derive(Debug, Clone)]
+pub struct ApplyWalletPurchase {
+    pub wallet_id: Uuid,
+    pub amount: i64,
+    pub description: String,
+    pub idempotency_scope: String,
+    pub idempotency_key: String,
+}
+
+/// Immutable breakdown of the buckets consumed by a wallet purchase.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WalletPurchaseReceipt {
+    pub transaction_id: Uuid,
+    pub wallet_id: Uuid,
+    pub amount: i64,
+    pub promotional_spent: i64,
+    pub earned_spent: i64,
+    pub purchased_spent: i64,
+    pub replayed: bool,
+}
+
+/// Atomically consumes promotional, earned, and purchased balances in that order.
+pub async fn apply_wallet_purchase(
+    pool: &PgPool,
+    request: ApplyWalletPurchase,
+) -> Result<WalletPurchaseReceipt, WalletTransactionError> {
+    if request.amount <= 0 {
+        return Err(WalletTransactionError::InvalidAmount);
+    }
+    if request.description.trim().is_empty()
+        || request.idempotency_scope.trim().is_empty()
+        || request.idempotency_key.trim().is_empty()
+    {
+        return Err(WalletTransactionError::InvalidRequest);
+    }
+
+    let mut tx = pool.begin().await?;
+    let request_hash: Vec<u8> = sqlx::query_scalar(
+        "SELECT digest(convert_to(jsonb_build_array($1::text, $2, $3, $4)::text, 'UTF8'), 'sha256')",
+    )
+    .bind(request.wallet_id)
+    .bind(request.amount)
+    .bind(request.description.trim())
+    .bind(request.idempotency_scope.trim())
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended(jsonb_build_array($1, $2)::text, 0))",
+    )
+    .bind(request.idempotency_scope.trim())
+    .bind(request.idempotency_key.trim())
+    .execute(&mut *tx)
+    .await?;
+
+    if let Some((transaction_id, stored_hash)) = sqlx::query_as::<_, (Uuid, Vec<u8>)>(
+        "SELECT id, request_hash
+           FROM ledger_transactions
+          WHERE idempotency_scope = $1 AND idempotency_key = $2",
+    )
+    .bind(request.idempotency_scope.trim())
+    .bind(request.idempotency_key.trim())
+    .fetch_optional(&mut *tx)
+    .await?
+    {
+        if stored_hash != request_hash {
+            return Err(WalletTransactionError::IdempotencyConflict);
+        }
+
+        let spent_rows: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT account.bucket, COALESCE(sum(posting.amount), 0)::bigint
+               FROM ledger_postings AS posting
+               JOIN ledger_accounts AS account ON account.id = posting.account_id
+              WHERE posting.transaction_id = $1
+                AND account.owner_wallet_id = $2
+              GROUP BY account.bucket",
+        )
+        .bind(transaction_id)
+        .bind(request.wallet_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut receipt = WalletPurchaseReceipt {
+            transaction_id,
+            wallet_id: request.wallet_id,
+            amount: request.amount,
+            promotional_spent: 0,
+            earned_spent: 0,
+            purchased_spent: 0,
+            replayed: true,
+        };
+        for (bucket, amount) in spent_rows {
+            match bucket.as_str() {
+                "promotional" => receipt.promotional_spent = amount,
+                "earned" => receipt.earned_spent = amount,
+                "purchased" => receipt.purchased_spent = amount,
+                _ => return Err(WalletTransactionError::LedgerAccountNotFound),
+            }
+        }
+        tx.commit().await?;
+        return Ok(receipt);
+    }
+
+    let wallet_status: Option<(String, String)> = sqlx::query_as(
+        "SELECT wallet.status, owner.status
+           FROM wallets AS wallet
+           JOIN users AS owner ON owner.id = wallet.user_id
+          WHERE wallet.id = $1
+          FOR UPDATE OF wallet, owner",
+    )
+    .bind(request.wallet_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (wallet_status, user_status) =
+        wallet_status.ok_or(WalletTransactionError::WalletNotFound)?;
+    if wallet_status != "active" {
+        return Err(WalletTransactionError::WalletInactive);
+    }
+    if user_status != "active" {
+        return Err(WalletTransactionError::UserUnavailable);
+    }
+
+    let balances: Vec<(String, Uuid, i64)> = sqlx::query_as(
+        "SELECT bucket, account_id, balance
+           FROM wallet_balances
+          WHERE wallet_id = $1
+          ORDER BY CASE bucket
+              WHEN 'promotional' THEN 1
+              WHEN 'earned' THEN 2
+              WHEN 'purchased' THEN 3
+              ELSE 4
+          END
+          FOR UPDATE",
+    )
+    .bind(request.wallet_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    if balances.len() != 3 {
+        return Err(WalletTransactionError::LedgerAccountNotFound);
+    }
+
+    let available = balances.iter().try_fold(0_i128, |total, (_, _, balance)| {
+        total.checked_add(i128::from(*balance))
+    }).ok_or(WalletTransactionError::InsufficientFunds)?;
+    if available < i128::from(request.amount) {
+        return Err(WalletTransactionError::InsufficientFunds);
+    }
+
+    let mut remaining = request.amount;
+    let mut consumed = Vec::with_capacity(3);
+    for bucket in ["promotional", "earned", "purchased"] {
+        let (_, account_id, balance) = balances
+            .iter()
+            .find(|(candidate, _, _)| candidate == bucket)
+            .ok_or(WalletTransactionError::LedgerAccountNotFound)?;
+        let amount = remaining.min(*balance);
+        if amount > 0 {
+            consumed.push((bucket, *account_id, amount));
+            remaining -= amount;
+        }
+    }
+    if remaining != 0 {
+        return Err(WalletTransactionError::InsufficientFunds);
+    }
+
+    let redemption_account_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE code = 'SYS_MPT_REDEMPTION'")
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(WalletTransactionError::LedgerAccountNotFound)?;
+
+    let transaction_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO ledger_transactions
+            (idempotency_key, idempotency_scope, request_hash, transaction_type, description)
+         VALUES ($1, $2, $3, 'purchase', $4)
+         RETURNING id",
+    )
+    .bind(request.idempotency_key.trim())
+    .bind(request.idempotency_scope.trim())
+    .bind(&request_hash)
+    .bind(request.description.trim())
+    .fetch_one(&mut *tx)
+    .await?;
+
+    for (_, account_id, amount) in &consumed {
+        sqlx::query(
+            "INSERT INTO ledger_postings (transaction_id, account_id, amount)
+             VALUES ($1, $2, $3)",
+        )
+        .bind(transaction_id)
+        .bind(account_id)
+        .bind(amount)
+        .execute(&mut *tx)
+        .await?;
+    }
+    sqlx::query(
+        "INSERT INTO ledger_postings (transaction_id, account_id, amount)
+         VALUES ($1, $2, $3)",
+    )
+    .bind(transaction_id)
+    .bind(redemption_account_id)
+    .bind(-request.amount)
+    .execute(&mut *tx)
+    .await?;
+
+    for (bucket, _, amount) in &consumed {
+        sqlx::query(
+            "UPDATE wallet_balances
+                SET balance = balance - $3, updated_at = now()
+              WHERE wallet_id = $1 AND bucket = $2",
+        )
+        .bind(request.wallet_id)
+        .bind(bucket)
+        .bind(amount)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    let mut receipt = WalletPurchaseReceipt {
+        transaction_id,
+        wallet_id: request.wallet_id,
+        amount: request.amount,
+        promotional_spent: 0,
+        earned_spent: 0,
+        purchased_spent: 0,
+        replayed: false,
+    };
+    for (bucket, _, amount) in consumed {
+        match bucket {
+            "promotional" => receipt.promotional_spent = amount,
+            "earned" => receipt.earned_spent = amount,
+            "purchased" => receipt.purchased_spent = amount,
+            _ => return Err(WalletTransactionError::LedgerAccountNotFound),
+        }
+    }
+
+    tx.commit().await?;
+    Ok(receipt)
+}
+
 fn validate_request(request: &ApplyWalletTransaction) -> Result<(), WalletTransactionError> {
     if request.amount <= 0 {
         return Err(WalletTransactionError::InvalidAmount);
