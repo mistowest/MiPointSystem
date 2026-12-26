@@ -21,6 +21,7 @@ reward_funding_tx="00000000-0000-4000-8000-000000000020"
 reward_grant_tx="00000000-0000-4000-8000-000000000021"
 invalid_reward_grant_tx="00000000-0000-4000-8000-000000000022"
 unfunded_earned_tx="00000000-0000-4000-8000-000000000023"
+untracked_treasury_grant_tx="00000000-0000-4000-8000-000000000024"
 reward_allocation_id="00000000-0000-4000-8000-000000000030"
 earned_account_id="00000000-0000-4000-8000-000000000031"
 
@@ -220,6 +221,21 @@ INSERT INTO ledger_postings (transaction_id, account_id, amount)
 VALUES
     ('$unfunded_earned_tx', (SELECT id FROM ledger_accounts WHERE code = 'SYS_REWARD_EXPENSE'), 10),
     ('$unfunded_earned_tx', '$earned_account_id', -10);
+COMMIT;
+"
+
+
+expect_failure "treasury-backed earned credit without allocation movement" -c "
+BEGIN;
+INSERT INTO ledger_transactions
+    (id, idempotency_scope, idempotency_key, request_hash, transaction_type, description)
+VALUES
+    ('$untracked_treasury_grant_tx', 'integration:legacy', 'untracked-treasury-grant',
+     decode(repeat('25', 32), 'hex'), 'reward_grant', 'Must fail');
+INSERT INTO ledger_postings (transaction_id, account_id, amount)
+VALUES
+    ('$untracked_treasury_grant_tx', (SELECT id FROM ledger_accounts WHERE code = 'SYS_REWARD_TREASURY'), 5),
+    ('$untracked_treasury_grant_tx', '$earned_account_id', -5);
 COMMIT;
 "
 
