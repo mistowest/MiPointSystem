@@ -11,7 +11,7 @@ pub struct WalletReference {
 }
 
 /// Balances grouped by provenance. Values are integer MPT.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WalletBalance {
     pub wallet_id: Uuid,
     pub wallet_status: String,
