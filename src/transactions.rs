@@ -80,6 +80,8 @@ pub enum WalletTransactionError {
     WalletInactive,
     #[error("wallet owner is not active")]
     UserUnavailable,
+    #[error("earned credits must use the funded reward grant service")]
+    EarnedCreditRequiresRewardAllocation,
     #[error("wallet has insufficient funds in the selected bucket")]
     InsufficientFunds,
     #[error("idempotency key was already used for a different request")]
@@ -100,6 +102,11 @@ pub async fn apply_wallet_transaction(
     request: ApplyWalletTransaction,
 ) -> Result<WalletTransactionReceipt, WalletTransactionError> {
     validate_request(&request)?;
+    if request.bucket == WalletBucket::Earned
+        && request.direction == WalletTransactionDirection::Credit
+    {
+        return Err(WalletTransactionError::EarnedCreditRequiresRewardAllocation);
+    }
 
     let mut tx = pool.begin().await?;
     let request_hash = request_hash(&mut tx, &request).await?;
@@ -312,6 +319,21 @@ mod tests {
             crate::identity::register_verified_identity(&pool, &platform, &external_id)
                 .await
                 .expect("provision test wallet");
+
+        let unfunded_earned_credit = ApplyWalletTransaction {
+            wallet_id: provisioned.wallet_id,
+            bucket: WalletBucket::Earned,
+            direction: WalletTransactionDirection::Credit,
+            amount: 1,
+            transaction_type: "test_reward".to_owned(),
+            description: "Must use funded Rewards service".to_owned(),
+            idempotency_scope: format!("transaction-test-{suffix}"),
+            idempotency_key: format!("unfunded-earned-{suffix}"),
+        };
+        assert!(matches!(
+            apply_wallet_transaction(&pool, unfunded_earned_credit).await,
+            Err(WalletTransactionError::EarnedCreditRequiresRewardAllocation)
+        ));
 
         let make_request = |direction, amount, key: String| ApplyWalletTransaction {
             wallet_id: provisioned.wallet_id,

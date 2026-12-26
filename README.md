@@ -14,15 +14,16 @@ MiPointSystem is the source of truth for identities, wallets, accounting, paymen
 - Readiness endpoint with database check: `GET /ready`.
 - Initial schema for users, linked platform identities, wallets and double-entry ledger primitives.
 - Ledger hardening migration: balanced transactions, append-only history, scoped idempotency and wallet projections linked to provenance accounts.
+- Funded Rewards service foundation: atomic sales-share allocation funding and idempotent earned-bucket grants backed by finite treasury capacity.
 - PostgreSQL integration harness for core ledger invariants.
 - Non-root Docker runtime with an HTTP readiness healthcheck.
 - Docker image and Compose deployment baseline.
 
-No balance mutation, payment, reward or store endpoint is exposed yet.
+No balance mutation, payment, reward or store HTTP endpoint is exposed yet. The internal Rust wallet and Rewards services are being built before any financial route is exposed; extraordinary Rewards funding remains disabled until administrative authorization is implemented.
 
 ## Ledger design
 
-The current ledger model and its pending economic decisions are documented in [docs/LEDGER_SPEC.md](docs/LEDGER_SPEC.md). The database migration enforces structural invariants; application-level posting, idempotency conflict handling, concurrency control and reconciliation are still to be implemented before financial operations can be enabled.
+The current ledger model and its pending economic decisions are documented in [docs/LEDGER_SPEC.md](docs/LEDGER_SPEC.md). The internal wallet and funded Rewards services now provide atomic posting, scoped idempotency and allocation-level concurrency control. Reconciliation workers, integration authentication, authorization and versioned HTTP contracts are still required before financial operations can be exposed.
 
 Run the schema invariant tests against an empty PostgreSQL 17 database:
 
