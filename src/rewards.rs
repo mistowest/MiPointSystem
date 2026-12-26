@@ -72,6 +72,8 @@ pub enum RewardError {
     IdempotencyConflict,
     #[error("funding source reference was already allocated")]
     FundingSourceConflict,
+    #[error("extraordinary funding requires an approved administrative authorization")]
+    ExtraordinaryFundingRequiresAuthorization,
     #[error("required treasury ledger account was not found")]
     TreasuryAccountNotFound,
     #[error(transparent)]
@@ -91,6 +93,9 @@ pub async fn fund_reward_allocation(
     )?;
     if request.source_reference.trim().is_empty() {
         return Err(RewardError::InvalidRequest);
+    }
+    if request.source == RewardFundingSource::Extraordinary {
+        return Err(RewardError::ExtraordinaryFundingRequiresAuthorization);
     }
 
     let mut tx = pool.begin().await?;
