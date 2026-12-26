@@ -210,6 +210,7 @@ mod tests {
             Err(IdentityError::InvalidExternalUserId)
         ));
     }
+
     #[tokio::test]
     async fn identity_and_wallet_provisioning_are_atomic_and_unique() {
         let Ok(database_url) = std::env::var("TEST_DATABASE_URL") else {
@@ -308,14 +309,14 @@ mod tests {
         // user, wallet, identity, and earlier bucket inserts all roll back.
         sqlx::query(
             "CREATE FUNCTION test_reject_promotional_balance() RETURNS trigger
-             LANGUAGE plpgsql AS $
+             LANGUAGE plpgsql AS $function$
              BEGIN
                  IF NEW.bucket = 'promotional' THEN
                      RAISE EXCEPTION 'injected provisioning failure';
                  END IF;
                  RETURN NEW;
              END;
-             $",
+             $function$",
         )
         .execute(&pool)
         .await
@@ -367,5 +368,4 @@ mod tests {
 
         pool.close().await;
     }
-
 }
