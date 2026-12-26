@@ -36,31 +36,49 @@ pub async fn reconcile_mpt_ledger(
         .await?;
 
     let wallet_projection_mismatches: i64 = sqlx::query_scalar(
-        "SELECT count(*)::bigint
-           FROM (
-                SELECT COALESCE(la.id, wb.account_id) AS account_id
-                  FROM ledger_accounts AS la
-                  FULL OUTER JOIN wallet_balances AS wb
-                    ON wb.account_id = la.id
-                  LEFT JOIN LATERAL (
-                      SELECT COALESCE(sum(lp.amount::numeric), 0) AS ledger_total
-                        FROM ledger_postings AS lp
-                       WHERE lp.account_id = COALESCE(la.id, wb.account_id)
-                  ) AS ledger ON true
-                 WHERE (la.owner_wallet_id IS NOT NULL OR wb.account_id IS NOT NULL)
-                   AND (
-                       la.id IS NULL
-                       OR wb.account_id IS NULL
-                       OR wb.wallet_id IS DISTINCT FROM la.owner_wallet_id
-                       OR wb.bucket IS DISTINCT FROM la.bucket
-                       OR wb.balance::numeric <> -ledger.ledger_total
-                   )
-           ) AS mismatches",
+        "SELECT
+            (
+                SELECT count(*)::bigint
+                  FROM (
+                       SELECT COALESCE(la.id, wb.account_id) AS account_id
+                         FROM ledger_accounts AS la
+                         FULL OUTER JOIN wallet_balances AS wb
+                           ON wb.account_id = la.id
+                         LEFT JOIN LATERAL (
+                             SELECT COALESCE(sum(lp.amount::numeric), 0) AS ledger_total
+                               FROM ledger_postings AS lp
+                              WHERE lp.account_id = COALESCE(la.id, wb.account_id)
+                         ) AS ledger ON true
+                        WHERE (la.owner_wallet_id IS NOT NULL OR wb.account_id IS NOT NULL)
+                          AND (
+                              la.id IS NULL
+                              OR wb.account_id IS NULL
+                              OR wb.wallet_id IS DISTINCT FROM la.owner_wallet_id
+                              OR wb.bucket IS DISTINCT FROM la.bucket
+                              OR wb.balance::numeric <> -ledger.ledger_total
+                          )
+                  ) AS projection_mismatches
+            ) + (
+                SELECT count(*)::bigint
+                  FROM wallets AS w
+                  CROSS JOIN unnest(ARRAY['purchased', 'earned', 'promotional']::text[])
+                       AS expected(bucket)
+                 WHERE NOT EXISTS (
+                           SELECT 1 FROM ledger_accounts AS la
+                            WHERE la.owner_wallet_id = w.id
+                              AND la.bucket = expected.bucket
+                       )
+                    OR NOT EXISTS (
+                           SELECT 1 FROM wallet_balances AS wb
+                            WHERE wb.wallet_id = w.id
+                              AND wb.bucket = expected.bucket
+                       )
+            )",
     )
     .fetch_one(&mut *tx)
     .await?;
 
-    let treasury_ledger_balance: i64 = sqlx::query_scalar(
+    let treasury_balance: Option<i64> = sqlx::query_scalar(
         "SELECT (-COALESCE(sum(lp.amount::numeric), 0))::bigint
            FROM ledger_accounts AS la
            LEFT JOIN ledger_postings AS lp ON lp.account_id = la.id
@@ -68,8 +86,8 @@ pub async fn reconcile_mpt_ledger(
           GROUP BY la.id",
     )
     .fetch_optional(&mut *tx)
-    .await?
-    .unwrap_or(0);
+    .await?;
+    let treasury_ledger_balance = treasury_balance.unwrap_or(0);
 
     let allocation_remaining_total: i64 = sqlx::query_scalar(
         "SELECT COALESCE(sum(remaining_amount::numeric), 0)::bigint
@@ -78,7 +96,8 @@ pub async fn reconcile_mpt_ledger(
     .fetch_one(&mut *tx)
     .await?;
 
-    let treasury_matches = treasury_ledger_balance == allocation_remaining_total;
+    let treasury_matches = treasury_balance.is_some()
+        && treasury_ledger_balance == allocation_remaining_total;
     let healthy = wallet_projection_mismatches == 0 && treasury_matches;
 
     let report = sqlx::query_as::<_, (Uuid,)>(
