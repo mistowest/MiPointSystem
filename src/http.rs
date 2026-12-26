@@ -7,15 +7,17 @@ use axum::{
     response::Response,
     routing::get,
 };
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
+use crate::history::{TransactionCursor, WalletHistoryError, get_wallet_transaction_history};
 use crate::integrations::{
     AuthenticatedIntegration, IntegrationAuthError, IntegrationScope, authenticate_integration,
 };
-use crate::wallet::{WalletQueryError, get_wallet_balance_by_identity};
+use crate::wallet::{WalletQueryError, get_wallet_balance_by_identity, get_wallet_by_identity};
 
 #[derive(Clone)]
 struct AppState {
@@ -47,6 +49,17 @@ struct WalletLookupQuery {
     external_user_id: String,
 }
 
+#[derive(Deserialize)]
+struct WalletHistoryQuery {
+    external_user_id: String,
+    limit: Option<i64>,
+    transaction_type: Option<String>,
+    from: Option<DateTime<Utc>>,
+    until: Option<DateTime<Utc>>,
+    before_created_at: Option<DateTime<Utc>>,
+    before_transaction_id: Option<Uuid>,
+}
+
 #[derive(Serialize)]
 struct WalletResponse {
     status: String,
@@ -61,11 +74,33 @@ struct ApiErrorResponse {
     error: &'static str,
 }
 
+#[derive(Serialize)]
+struct WalletHistoryItemResponse {
+    transaction_id: Uuid,
+    transaction_type: String,
+    description: String,
+    occurred_at: DateTime<Utc>,
+    amount: String,
+}
+
+#[derive(Serialize)]
+struct WalletHistoryCursorResponse {
+    created_at: DateTime<Utc>,
+    transaction_id: Uuid,
+}
+
+#[derive(Serialize)]
+struct WalletHistoryResponse {
+    items: Vec<WalletHistoryItemResponse>,
+    next_cursor: Option<WalletHistoryCursorResponse>,
+}
+
 pub fn router(pool: PgPool) -> Router {
     let state = AppState { db: pool.clone() };
     let protected_api = Router::new()
         .route("/integration", get(current_integration))
         .route("/wallet", get(current_wallet))
+        .route("/wallet/history", get(wallet_history))
         .route_layer(middleware::from_fn_with_state(pool, authenticate_request));
 
     Router::new()
@@ -73,7 +108,16 @@ pub fn router(pool: PgPool) -> Router {
         .route("/ready", get(readiness))
         .nest("/v1", protected_api)
         .with_state(state)
-        .layer(TraceLayer::new_for_http())
+        .layer(
+            TraceLayer::new_for_http().make_span_with(|request: &Request<Body>| {
+                tracing::info_span!(
+                    "http_request",
+                    method = %request.method(),
+                    path = %request.uri().path(),
+                    version = ?request.version()
+                )
+            }),
+        )
 }
 
 async fn health() -> Json<HealthResponse> {
@@ -192,11 +236,127 @@ async fn current_wallet(
 fn api_error(status: StatusCode, error: &'static str) -> (StatusCode, Json<ApiErrorResponse>) {
     (status, Json(ApiErrorResponse { error }))
 }
+async fn wallet_history(
+    State(state): State<AppState>,
+    Extension(integration): Extension<AuthenticatedIntegration>,
+    Query(query): Query<WalletHistoryQuery>,
+) -> Result<Json<WalletHistoryResponse>, (StatusCode, Json<ApiErrorResponse>)> {
+    if integration
+        .require_scope(IntegrationScope::WalletRead)
+        .is_err()
+    {
+        return Err(api_error(StatusCode::FORBIDDEN, "insufficient_scope"));
+    }
+
+    let Some(platform) = integration.platform.as_deref() else {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "integration_platform_not_configured",
+        ));
+    };
+
+    if let (Some(from), Some(until)) = (&query.from, &query.until) {
+        if from >= until {
+            return Err(api_error(StatusCode::BAD_REQUEST, "invalid_time_range"));
+        }
+    }
+    if query
+        .transaction_type
+        .as_deref()
+        .is_some_and(|value| value.trim().is_empty() || value.len() > 64)
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_transaction_type",
+        ));
+    }
+
+    let before = match (query.before_created_at, query.before_transaction_id) {
+        (Some(created_at), Some(transaction_id)) => Some(TransactionCursor {
+            created_at,
+            transaction_id,
+        }),
+        (None, None) => None,
+        _ => return Err(api_error(StatusCode::BAD_REQUEST, "invalid_cursor")),
+    };
+
+    let wallet = match get_wallet_by_identity(&state.db, platform, &query.external_user_id).await {
+        Ok(wallet) => wallet,
+        Err(WalletQueryError::InvalidExternalUserId) => {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_external_user_id",
+            ));
+        }
+        Err(WalletQueryError::WalletNotFound) => {
+            return Err(api_error(StatusCode::NOT_FOUND, "wallet_not_found"));
+        }
+        Err(error) => {
+            tracing::error!(%error, "wallet history identity lookup failed");
+            return Err(api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "wallet_unavailable",
+            ));
+        }
+    };
+
+    let history = match get_wallet_transaction_history(
+        &state.db,
+        wallet.wallet_id,
+        before,
+        query.limit.unwrap_or(20),
+        query.transaction_type.as_deref().map(str::trim),
+        query.from,
+        query.until,
+    )
+    .await
+    {
+        Ok(history) => history,
+        Err(WalletHistoryError::WalletNotFound) => {
+            return Err(api_error(StatusCode::NOT_FOUND, "wallet_not_found"));
+        }
+        Err(WalletHistoryError::InvalidLimit) => {
+            return Err(api_error(StatusCode::BAD_REQUEST, "invalid_limit"));
+        }
+        Err(error) => {
+            tracing::error!(%error, "wallet transaction history query failed");
+            return Err(api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "history_unavailable",
+            ));
+        }
+    };
+
+    Ok(Json(WalletHistoryResponse {
+        items: history
+            .items
+            .into_iter()
+            .map(|item| WalletHistoryItemResponse {
+                transaction_id: item.transaction_id,
+                transaction_type: item.transaction_type,
+                description: item.description,
+                occurred_at: item.occurred_at,
+                amount: item.amount.to_string(),
+            })
+            .collect(),
+        next_cursor: history
+            .next_cursor
+            .map(|cursor| WalletHistoryCursorResponse {
+                created_at: cursor.created_at,
+                transaction_id: cursor.transaction_id,
+            }),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::identity::register_verified_identity;
     use crate::integrations::{CreateIntegration, IntegrationScope, create_integration};
+    use crate::transactions::{
+        ApplyWalletTransaction, WalletBucket, WalletTransactionDirection, apply_wallet_transaction,
+    };
+    use http_body_util::BodyExt;
     use tower::ServiceExt;
 
     #[tokio::test]
@@ -246,7 +406,7 @@ mod tests {
         assert_eq!(authenticated.status(), StatusCode::OK);
 
         let external_user_id = format!("http-user-{}", Uuid::new_v4());
-        register_verified_identity(&pool, "http-test", &external_user_id)
+        let wallet = register_verified_identity(&pool, "http-test", &external_user_id)
             .await
             .expect("register platform-bound wallet identity");
         let wallet_response = app
@@ -261,6 +421,71 @@ mod tests {
             .await
             .expect("execute wallet request");
         assert_eq!(wallet_response.status(), StatusCode::OK);
+        let wallet_body = wallet_response
+            .into_body()
+            .collect()
+            .await
+            .expect("collect wallet response")
+            .to_bytes();
+        assert!(
+            String::from_utf8(wallet_body.to_vec())
+                .expect("wallet response is UTF-8")
+                .contains("\"purchased\":\"0\"")
+        );
+
+        apply_wallet_transaction(
+            &pool,
+            ApplyWalletTransaction {
+                wallet_id: wallet.wallet_id,
+                bucket: WalletBucket::Purchased,
+                direction: WalletTransactionDirection::Credit,
+                amount: 25,
+                transaction_type: "purchase".to_owned(),
+                description: "HTTP history test purchase".to_owned(),
+                idempotency_scope: format!("http-history-{external_user_id}"),
+                idempotency_key: "purchase-1".to_owned(),
+            },
+        )
+        .await
+        .expect("create wallet history transaction");
+        let history_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/v1/wallet/history?external_user_id={external_user_id}&limit=10"
+                    ))
+                    .header(AUTHORIZATION, format!("Bearer {}", receipt.token))
+                    .body(Body::empty())
+                    .expect("build wallet history request"),
+            )
+            .await
+            .expect("execute wallet history request");
+        assert_eq!(history_response.status(), StatusCode::OK);
+        let history_body = history_response
+            .into_body()
+            .collect()
+            .await
+            .expect("collect wallet history response")
+            .to_bytes();
+        assert!(
+            String::from_utf8(history_body.to_vec())
+                .expect("history response is UTF-8")
+                .contains("\"amount\":\"25\"")
+        );
+
+        let invalid_cursor = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/v1/wallet/history?external_user_id={external_user_id}&before_created_at=2026-01-01T00:00:00Z"))
+                    .header(AUTHORIZATION, format!("Bearer {}", receipt.token))
+                    .body(Body::empty())
+                    .expect("build invalid cursor request"),
+            )
+            .await
+            .expect("execute invalid cursor request");
+        assert_eq!(invalid_cursor.status(), StatusCode::BAD_REQUEST);
 
         let no_wallet_scope = create_integration(
             &pool,
