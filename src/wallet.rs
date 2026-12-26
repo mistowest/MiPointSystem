@@ -34,6 +34,16 @@ pub enum WalletQueryError {
     Database(#[from] sqlx::Error),
 }
 
+fn validate_external_user_id(external_user_id: &str) -> Result<(), WalletQueryError> {
+    if external_user_id.is_empty()
+        || external_user_id.len() > 128
+        || external_user_id.chars().any(char::is_whitespace)
+    {
+        return Err(WalletQueryError::InvalidExternalUserId);
+    }
+    Ok(())
+}
+
 /// Resolve a wallet without exposing database identifiers to the platform client.
 ///
 /// Only active users and active, verified identities are eligible. Frozen wallets
@@ -43,6 +53,7 @@ pub async fn get_wallet_by_identity(
     platform: &str,
     external_user_id: &str,
 ) -> Result<WalletReference, WalletQueryError> {
+    validate_external_user_id(external_user_id)?;
     // Keep lookup semantics identical to identity provisioning: trim and lowercase.
     let normalized_platform = platform.trim().to_ascii_lowercase();
 
@@ -77,12 +88,7 @@ pub async fn get_wallet_balance_by_identity(
     external_user_id: &str,
 ) -> Result<WalletBalance, WalletQueryError> {
     let normalized_platform = platform.trim().to_ascii_lowercase();
-    if external_user_id.is_empty()
-        || external_user_id.len() > 128
-        || external_user_id.chars().any(char::is_whitespace)
-    {
-        return Err(WalletQueryError::InvalidExternalUserId);
-    }
+    validate_external_user_id(external_user_id)?;
 
     let row = sqlx::query_as::<_, (Uuid, String, Option<i64>, Option<i64>, Option<i64>)>(
         "SELECT w.id,
