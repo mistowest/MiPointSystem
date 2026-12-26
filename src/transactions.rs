@@ -479,7 +479,7 @@ fn allocate_purchase_amount(
     for bucket in ["promotional", "earned", "purchased"] {
         let (_, account_id, balance) = balances
             .iter()
-            .find(|(candidate, _, _)| candidate == bucket)
+            .find(|(candidate, _, _)| candidate.as_str() == bucket)
             .ok_or(WalletTransactionError::LedgerAccountNotFound)?;
         let spent = remaining.min(*balance);
         if spent > 0 {
