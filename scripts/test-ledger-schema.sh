@@ -10,7 +10,6 @@ psql_cmd=(psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1)
 "${psql_cmd[@]}" -f "$root/migrations/0002_ledger_invariants.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0003_reward_mpt_allocations.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0004_funded_earned_credit_guard.sql"
-"${psql_cmd[@]}" -f "$root/migrations/0005_reward_movement_remaining_snapshot.sql"
 
 user_id="00000000-0000-4000-8000-000000000001"
 wallet_id="00000000-0000-4000-8000-000000000002"
@@ -94,6 +93,9 @@ INSERT INTO reward_mpt_allocation_movements
 VALUES
     ('$reward_allocation_id', '$reward_grant_tx', 'grant', 40, 60);
 COMMIT;
+
+# Apply the snapshot migration after legacy movements exist, exercising its backfill.
+"${psql_cmd[@]}" -f "$root/migrations/0005_reward_movement_remaining_snapshot.sql"
 
 DO \$\$
 BEGIN
