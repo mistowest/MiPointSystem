@@ -88,7 +88,7 @@ EXECUTE FUNCTION ledger_reject_mutation();
 CREATE FUNCTION reward_assert_movement_ledger()
 RETURNS trigger
 LANGUAGE plpgsql
-AS $
+AS $reward_movement$
 DECLARE
     posting_count BIGINT;
     treasury_count BIGINT;
@@ -147,7 +147,7 @@ BEGIN
 
     RETURN NULL;
 END;
-$;
+$reward_movement$;
 
 CREATE CONSTRAINT TRIGGER reward_movement_must_match_ledger
 AFTER INSERT ON reward_mpt_allocation_movements
