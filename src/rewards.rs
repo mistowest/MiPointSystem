@@ -343,12 +343,11 @@ pub async fn grant_reward(
     .await?
     .ok_or(RewardError::EarnedAccountNotFound)?;
 
-    let treasury_account: Uuid = sqlx::query_scalar(
-        "SELECT id FROM ledger_accounts WHERE code = 'SYS_REWARD_TREASURY'",
-    )
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(RewardError::TreasuryAccountNotFound)?;
+    let treasury_account: Uuid =
+        sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE code = 'SYS_REWARD_TREASURY'")
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(RewardError::TreasuryAccountNotFound)?;
 
     let transaction_id: Uuid = sqlx::query_scalar(
         "INSERT INTO ledger_transactions
@@ -460,7 +459,9 @@ mod tests {
         let Ok(database_url) = std::env::var("TEST_DATABASE_URL") else {
             return;
         };
-        let pool = PgPool::connect(&database_url).await.expect("connect database");
+        let pool = PgPool::connect(&database_url)
+            .await
+            .expect("connect database");
         let suffix = Uuid::new_v4().simple().to_string();
         let platform = format!("reward-test-{}", &suffix[..8]);
         let identity = register_verified_identity(&pool, &platform, &format!("user-{suffix}"))
@@ -526,13 +527,12 @@ mod tests {
         .expect("read earned balance");
         assert_eq!(balance, 40);
 
-        let remaining: i64 = sqlx::query_scalar(
-            "SELECT remaining_amount FROM reward_mpt_allocations WHERE id = $1",
-        )
-        .bind(funding.allocation_id)
-        .fetch_one(&pool)
-        .await
-        .expect("read allocation");
+        let remaining: i64 =
+            sqlx::query_scalar("SELECT remaining_amount FROM reward_mpt_allocations WHERE id = $1")
+                .bind(funding.allocation_id)
+                .fetch_one(&pool)
+                .await
+                .expect("read allocation");
         assert_eq!(remaining, 60);
 
         let concurrent_request = GrantReward {
@@ -604,13 +604,12 @@ mod tests {
         .expect("read final earned balance");
         assert_eq!(final_balance, 80);
 
-        let final_remaining: i64 = sqlx::query_scalar(
-            "SELECT remaining_amount FROM reward_mpt_allocations WHERE id = $1",
-        )
-        .bind(funding.allocation_id)
-        .fetch_one(&pool)
-        .await
-        .expect("read final allocation");
+        let final_remaining: i64 =
+            sqlx::query_scalar("SELECT remaining_amount FROM reward_mpt_allocations WHERE id = $1")
+                .bind(funding.allocation_id)
+                .fetch_one(&pool)
+                .await
+                .expect("read final allocation");
         assert_eq!(final_remaining, 20);
 
         let too_much = grant_reward(
