@@ -75,6 +75,8 @@ pub enum RewardError {
     ExtraordinaryFundingRequiresAuthorization,
     #[error("required treasury ledger account was not found")]
     TreasuryAccountNotFound,
+    #[error("MPT reconciliation is unhealthy or has not completed successfully")]
+    ReconciliationRequired,
     #[error(transparent)]
     Database(#[from] sqlx::Error),
 }
@@ -303,6 +305,16 @@ pub async fn grant_reward(
         return Err(RewardError::IdempotencyConflict);
     }
 
+    let reconciliation_healthy: bool = sqlx::query_scalar(
+        "SELECT healthy FROM mpt_reconciliation_state WHERE id = 1 FOR SHARE",
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .unwrap_or(false);
+    if !reconciliation_healthy {
+        return Err(RewardError::ReconciliationRequired);
+    }
+
     let remaining: i64 = sqlx::query_scalar(
         "SELECT remaining_amount FROM reward_mpt_allocations
           WHERE id = $1 FOR UPDATE",
@@ -498,6 +510,10 @@ mod tests {
         .expect("replay funding");
         assert!(funding_replay.replayed);
         assert_eq!(funding_replay.allocation_id, funding.allocation_id);
+
+        crate::reconciliation::reconcile_mpt_ledger(&pool)
+            .await
+            .expect("reconcile before reward grant");
 
         let grant_request = GrantReward {
             allocation_id: funding.allocation_id,
