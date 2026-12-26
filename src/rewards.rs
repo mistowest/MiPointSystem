@@ -153,16 +153,15 @@ pub async fn fund_reward_allocation(
         return Err(RewardError::FundingSourceConflict);
     }
 
-    let (funding_account, treasury_account): (Uuid, Uuid) = sqlx::query_as(
+    let (funding_account, treasury_account): (Option<Uuid>, Option<Uuid>) = sqlx::query_as(
         "SELECT
             (SELECT id FROM ledger_accounts WHERE code = 'SYS_REWARD_FUNDING'),
             (SELECT id FROM ledger_accounts WHERE code = 'SYS_REWARD_TREASURY')",
     )
     .fetch_one(&mut *tx)
     .await?;
-    if funding_account.is_nil() || treasury_account.is_nil() {
-        return Err(RewardError::TreasuryAccountNotFound);
-    }
+    let funding_account = funding_account.ok_or(RewardError::TreasuryAccountNotFound)?;
+    let treasury_account = treasury_account.ok_or(RewardError::TreasuryAccountNotFound)?;
 
     let transaction_id: Uuid = sqlx::query_scalar(
         "INSERT INTO ledger_transactions
