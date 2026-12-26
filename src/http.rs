@@ -129,7 +129,6 @@ async fn current_integration(
 mod tests {
     use super::*;
     use crate::integrations::{CreateIntegration, IntegrationScope, create_integration};
-    use axum::http::Request;
     use tower::ServiceExt;
 
     #[tokio::test]
