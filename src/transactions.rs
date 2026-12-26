@@ -80,6 +80,8 @@ pub enum WalletTransactionError {
     WalletInactive,
     #[error("wallet owner is not active")]
     UserUnavailable,
+    #[error("earned credits must use the funded reward grant service")]
+    EarnedCreditRequiresRewardAllocation,
     #[error("wallet has insufficient funds in the selected bucket")]
     InsufficientFunds,
     #[error("idempotency key was already used for a different request")]
@@ -100,6 +102,11 @@ pub async fn apply_wallet_transaction(
     request: ApplyWalletTransaction,
 ) -> Result<WalletTransactionReceipt, WalletTransactionError> {
     validate_request(&request)?;
+    if request.bucket == WalletBucket::Earned
+        && request.direction == WalletTransactionDirection::Credit
+    {
+        return Err(WalletTransactionError::EarnedCreditRequiresRewardAllocation);
+    }
 
     let mut tx = pool.begin().await?;
     let request_hash = request_hash(&mut tx, &request).await?;
