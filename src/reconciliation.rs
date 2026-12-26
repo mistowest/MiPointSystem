@@ -190,7 +190,7 @@ mod tests {
         let healthy = reconcile_mpt_ledger(&pool)
             .await
             .expect("reconcile healthy ledger");
-        assert!(healthy.healthy);
+        assert!(healthy.healthy, "reconciliation report: {healthy:?}");
         assert_eq!(healthy.wallet_projection_mismatches, 0);
         assert!(healthy.treasury_matches);
 
