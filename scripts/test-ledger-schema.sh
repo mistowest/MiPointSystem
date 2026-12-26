@@ -23,6 +23,8 @@ INSERT INTO ledger_accounts (id, code, name, account_type, owner_wallet_id, buck
 VALUES ('$account_id', 'TEST_WALLET_PURCHASED', 'Test purchased wallet liability',
         'liability', '$wallet_id', 'purchased');
 
+BEGIN;
+
 INSERT INTO ledger_transactions
     (id, idempotency_scope, idempotency_key, request_hash, transaction_type, description)
 VALUES
@@ -34,6 +36,7 @@ VALUES
     ('$valid_tx', '$account_id', -100);
 INSERT INTO wallet_balances (wallet_id, bucket, account_id, balance)
 VALUES ('$wallet_id', 'purchased', '$account_id', 100);
+COMMIT;
 SQL
 
 expect_failure() {
