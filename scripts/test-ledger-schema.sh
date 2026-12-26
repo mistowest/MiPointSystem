@@ -13,6 +13,7 @@ psql_cmd=(psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1)
 "${psql_cmd[@]}" -f "$root/migrations/0005_mpt_reconciliation.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0006_integration_authentication.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0007_integration_platform_binding.sql"
+"${psql_cmd[@]}" -f "$root/migrations/0008_wallet_purchase_reservations.sql"
 
 user_id="00000000-0000-4000-8000-000000000001"
 wallet_id="00000000-0000-4000-8000-000000000002"
@@ -30,6 +31,7 @@ earned_account_id="00000000-0000-4000-8000-000000000031"
 promotional_account_id="00000000-0000-4000-8000-000000000032"
 integration_client_id="00000000-0000-4000-8000-000000000040"
 integration_key_id="00000000-0000-4000-8000-000000000041"
+reservation_id="00000000-0000-4000-8000-000000000050"
 
 "${psql_cmd[@]}" <<SQL
 INSERT INTO users (id) VALUES ('$user_id');
@@ -68,6 +70,17 @@ VALUES
     ('$wallet_id', 'purchased', '$account_id', 100),
     ('$wallet_id', 'earned', '$earned_account_id', 0),
     ('$wallet_id', 'promotional', '$promotional_account_id', 0);
+INSERT INTO wallet_purchase_reservations
+    (id, wallet_id, integration_id, idempotency_scope, idempotency_key,
+     request_hash, amount, description, expires_at)
+VALUES
+    ('$reservation_id', '$wallet_id', '$integration_client_id',
+     'integration:schema-test', 'reservation-schema-test',
+     digest(convert_to('reservation-schema-test', 'UTF8'), 'sha256'),
+     5, 'Schema test purchase reservation', now() + interval '2 minutes');
+INSERT INTO wallet_purchase_reservation_buckets
+    (reservation_id, wallet_id, bucket, account_id, amount)
+VALUES ('$reservation_id', '$wallet_id', 'purchased', '$account_id', 5);
 COMMIT;
 
 -- Fund a 100 MPT allocation and consume 40 MPT through a reward grant.
@@ -262,6 +275,22 @@ expect_failure "delete immutable integration API key" -c "
 DELETE FROM integration_api_keys WHERE id = '$integration_key_id';
 "
 
+expect_failure "update immutable purchase reservation identity" -c "
+UPDATE wallet_purchase_reservations SET amount = 6 WHERE id = '$reservation_id';
+"
+
+expect_failure "delete immutable purchase reservation" -c "
+DELETE FROM wallet_purchase_reservations WHERE id = '$reservation_id';
+"
+
+expect_failure "update immutable purchase reservation bucket allocation" -c "
+UPDATE wallet_purchase_reservation_buckets SET amount = 6 WHERE reservation_id = '$reservation_id';
+"
+
+expect_failure "truncate purchase reservations" -c "
+TRUNCATE wallet_purchase_reservations;
+"
+
 expect_failure "change immutable integration platform binding" -c "
 UPDATE integration_clients SET platform = 'other-platform'
 WHERE id = '$integration_client_id';
@@ -285,4 +314,4 @@ VALUES
 COMMIT;
 "
 
-echo "All PostgreSQL ledger, Rewards treasury, and integration authentication schema tests passed."
+echo "All PostgreSQL ledger, Rewards treasury, integration authentication, and wallet reservation schema tests passed."
