@@ -2,6 +2,7 @@ mod config;
 mod db;
 mod http;
 pub mod identity;
+pub mod wallet;
 
 use std::net::SocketAddr;
 
