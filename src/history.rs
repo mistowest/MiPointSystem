@@ -209,6 +209,18 @@ mod tests {
             .execute(&mut *tx)
             .await
             .expect("insert balanced postings");
+
+            sqlx::query(
+                "UPDATE wallet_balances
+                    SET balance = balance - $2, updated_at = now()
+                  WHERE account_id = $1",
+            )
+            .bind(wallet_account)
+            .bind(amount)
+            .execute(&mut *tx)
+            .await
+            .expect("update purchased wallet projection");
+
             tx.commit()
                 .await
                 .expect("commit balanced ledger transaction");

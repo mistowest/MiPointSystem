@@ -3,14 +3,15 @@ mod db;
 pub mod history;
 mod http;
 pub mod identity;
+pub mod reconciliation;
 pub mod rewards;
 pub mod transactions;
 pub mod wallet;
 
-use std::net::SocketAddr;
+use std::{net::SocketAddr, time::Duration};
 
 use tokio::net::TcpListener;
-use tracing::info;
+use tracing::{error, info};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -25,6 +26,41 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let settings = config::Settings::from_env()?;
     let pool = db::connect(&settings.database_url).await?;
     db::migrate(&pool).await?;
+
+    let reconciliation_pool = pool.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(60));
+        loop {
+            interval.tick().await;
+            match reconciliation::reconcile_mpt_ledger(&reconciliation_pool).await {
+                Ok(report) if report.healthy => {
+                    info!(
+                        run_id = %report.run_id,
+                        wallet_projection_mismatches = report.wallet_projection_mismatches,
+                        treasury_ledger_balance = report.treasury_ledger_balance,
+                        allocation_remaining_total = report.allocation_remaining_total,
+                        "MPT ledger reconciliation completed"
+                    );
+                }
+                Ok(report) => {
+                    error!(
+                        run_id = %report.run_id,
+                        wallet_projection_mismatches = report.wallet_projection_mismatches,
+                        treasury_ledger_balance = report.treasury_ledger_balance,
+                        allocation_remaining_total = report.allocation_remaining_total,
+                        treasury_matches = report.treasury_matches,
+                        "MPT reconciliation found divergence; new reward grants are blocked"
+                    );
+                }
+                Err(reconciliation_error) => {
+                    error!(
+                        error = %reconciliation_error,
+                        "MPT reconciliation failed; new reward grants remain blocked"
+                    );
+                }
+            }
+        }
+    });
 
     let app = http::router(pool);
     let address = SocketAddr::new(settings.host, settings.port);

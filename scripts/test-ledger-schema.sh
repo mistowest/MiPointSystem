@@ -10,6 +10,7 @@ psql_cmd=(psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1)
 "${psql_cmd[@]}" -f "$root/migrations/0002_ledger_invariants.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0003_reward_mpt_allocations.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0004_funded_earned_credit_guard.sql"
+"${psql_cmd[@]}" -f "$root/migrations/0005_mpt_reconciliation.sql"
 
 user_id="00000000-0000-4000-8000-000000000001"
 wallet_id="00000000-0000-4000-8000-000000000002"
@@ -24,6 +25,7 @@ unfunded_earned_tx="00000000-0000-4000-8000-000000000023"
 untracked_treasury_grant_tx="00000000-0000-4000-8000-000000000024"
 reward_allocation_id="00000000-0000-4000-8000-000000000030"
 earned_account_id="00000000-0000-4000-8000-000000000031"
+promotional_account_id="00000000-0000-4000-8000-000000000032"
 
 "${psql_cmd[@]}" <<SQL
 INSERT INTO users (id) VALUES ('$user_id');
@@ -33,7 +35,9 @@ VALUES
     ('$account_id', 'TEST_WALLET_PURCHASED', 'Test purchased wallet liability',
      'liability', '$wallet_id', 'purchased'),
     ('$earned_account_id', 'TEST_WALLET_EARNED', 'Test earned wallet liability',
-     'liability', '$wallet_id', 'earned');
+     'liability', '$wallet_id', 'earned'),
+    ('$promotional_account_id', 'TEST_WALLET_PROMOTIONAL', 'Test promotional wallet liability',
+     'liability', '$wallet_id', 'promotional');
 
 BEGIN;
 
@@ -49,7 +53,8 @@ VALUES
 INSERT INTO wallet_balances (wallet_id, bucket, account_id, balance)
 VALUES
     ('$wallet_id', 'purchased', '$account_id', 100),
-    ('$wallet_id', 'earned', '$earned_account_id', 0);
+    ('$wallet_id', 'earned', '$earned_account_id', 0),
+    ('$wallet_id', 'promotional', '$promotional_account_id', 0);
 COMMIT;
 
 -- Fund a 100 MPT allocation and consume 40 MPT through a reward grant.
@@ -88,6 +93,9 @@ VALUES
 UPDATE reward_mpt_allocations
    SET remaining_amount = 60, consumed_amount = 40
  WHERE id = '$reward_allocation_id';
+UPDATE wallet_balances
+   SET balance = 40
+ WHERE wallet_id = '$wallet_id' AND bucket = 'earned';
 INSERT INTO reward_mpt_allocation_movements
     (allocation_id, ledger_transaction_id, movement_type, amount)
 VALUES
@@ -108,6 +116,9 @@ BEGIN
          JOIN ledger_accounts AS la ON la.id = lp.account_id
          WHERE la.code = 'SYS_REWARD_TREASURY') <> 60 THEN
         RAISE EXCEPTION 'reward treasury ledger balance did not reconcile';
+    END IF;
+    IF (SELECT healthy FROM mpt_reconciliation_state WHERE id = 1) THEN
+        RAISE EXCEPTION 'new MPT reconciliation state must fail closed';
     END IF;
 END;
 \$\$;
