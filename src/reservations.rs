@@ -293,12 +293,12 @@ pub async fn complete_wallet_purchase_reservation(
     .bind(reservation_id)
     .fetch_all(&mut *tx)
     .await?;
-    let allocation_total: i64 = allocations.iter().map(|(_, _, amount)| *amount).sum();
-    if allocation_total != amount {
+    let allocation_total: i128 = allocations.iter().map(|(_, _, amount)| i128::from(*amount)).sum();
+    if allocation_total != i128::from(amount) {
         return Err(PurchaseReservationError::LedgerAccountNotFound);
     }
 
-    let mut request_hash: Vec<u8> = sqlx::query_scalar(
+    let request_hash: Vec<u8> = sqlx::query_scalar(
         "SELECT digest(convert_to(jsonb_build_array($1::text, $2, $3, $4)::text, 'UTF8'), 'sha256')",
     )
     .bind(reservation_id)
@@ -512,7 +512,7 @@ fn allocate(
     for bucket in ["promotional", "earned", "purchased"] {
         let (_, account_id, balance) = balances
             .iter()
-            .find(|(candidate, _, _)| candidate == bucket)
+            .find(|(candidate, _, _)| candidate.as_str() == bucket)
             .ok_or(PurchaseReservationError::LedgerAccountNotFound)?;
         let reserved = remaining.min(*balance);
         if reserved > 0 {
