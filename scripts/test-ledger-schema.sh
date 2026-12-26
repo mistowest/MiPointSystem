@@ -70,9 +70,9 @@ VALUES
     ('$reward_allocation_id', 'sales_share', 'sale:test-100',
      100, 100, 0, 'integration:rewards', 'allocation:test-100');
 INSERT INTO reward_mpt_allocation_movements
-    (allocation_id, ledger_transaction_id, movement_type, amount, remaining_after)
+    (allocation_id, ledger_transaction_id, movement_type, amount)
 VALUES
-    ('$reward_allocation_id', '$reward_funding_tx', 'funding', 100, 100);
+    ('$reward_allocation_id', '$reward_funding_tx', 'funding', 100);
 COMMIT;
 
 BEGIN;
@@ -89,14 +89,16 @@ UPDATE reward_mpt_allocations
    SET remaining_amount = 60, consumed_amount = 40
  WHERE id = '$reward_allocation_id';
 INSERT INTO reward_mpt_allocation_movements
-    (allocation_id, ledger_transaction_id, movement_type, amount, remaining_after)
+    (allocation_id, ledger_transaction_id, movement_type, amount)
 VALUES
-    ('$reward_allocation_id', '$reward_grant_tx', 'grant', 40, 60);
+    ('$reward_allocation_id', '$reward_grant_tx', 'grant', 40);
 COMMIT;
+SQL
 
 # Apply the snapshot migration after legacy movements exist, exercising its backfill.
 "${psql_cmd[@]}" -f "$root/migrations/0005_reward_movement_remaining_snapshot.sql"
 
+"${psql_cmd[@]}" <<SQL
 DO \$\$
 BEGIN
     IF (SELECT remaining_amount FROM reward_mpt_allocations
