@@ -8,7 +8,6 @@ use axum::{
     routing::get,
 };
 use chrono::{DateTime, Utc};
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use tower_http::trace::TraceLayer;
