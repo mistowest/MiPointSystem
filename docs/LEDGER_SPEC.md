@@ -1,7 +1,7 @@
 # MiPoint Ledger Specification
 
-**Status:** Technical baseline; economic policies marked pending are not enabled.
-**Scope:** PostgreSQL accounting model for integer MPT credits.
+**Status:** Technical baseline; economic policies marked pending are not enabled.  
+**Scope:** PostgreSQL accounting model for integer MPT credits and funded Rewards allocations.
 
 ## 1. Source of truth
 
@@ -9,7 +9,7 @@ The ledger is the authoritative record of every MPT issuance, redemption, revers
 
 No API, worker, Discord integration, or administrator may edit a balance directly. A balance change must be represented by a balanced ledger transaction.
 
-All MPT values are signed BIGINT integers. BRL payment amounts belong to the payment domain and must not be mixed with MPT amounts.
+All MPT values are signed BIGINT integers. BRL payment amounts belong to the payment/Treasury domain and must not be mixed with MPT amounts.
 
 ## 2. Provenance buckets
 
@@ -25,11 +25,9 @@ These are provenance categories of one currency, not separate currencies.
 
 The database enforces at most one liability account per wallet and bucket. The balance projection references that exact account through a composite foreign key.
 
-**Pending economic decisions:** spending priority, promotional expiry, and treatment of a payment refund after some purchased MPT have already been redeemed. Until approved, no spending or refund policy is implied by this schema.
-
 ## 3. Sign convention
 
-The ledger_postings.amount convention is:
+The `ledger_postings.amount` convention is:
 
 - Positive amount: debit.
 - Negative amount: credit.
@@ -37,80 +35,72 @@ The ledger_postings.amount convention is:
 - The signed sum of all postings in one transaction must equal zero.
 - Zero-value postings are forbidden.
 
-For a wallet liability account, the user-visible balance is:
-
-balance = -SUM(postings.amount)
-
-A negative posting increases the user's MPT liability balance. A positive posting decreases it.
+For a liability account, its balance is `-SUM(postings.amount)`. A negative posting increases the liability balance; a positive posting decreases it.
 
 ## 4. System chart of accounts
 
-The migration seeds these system accounts:
+The migrations seed these system accounts:
 
 | Code | Account | Type | Intended use |
 | --- | --- | --- | --- |
 | SYS_MPT_ISSUANCE | MPT issuance control | equity | Counter-account for purchased MPT issuance |
-| SYS_REWARD_EXPENSE | Reward issuance expense | expense | Counter-account for earned MPT |
-| SYS_PROMO_EXPENSE | Promotional issuance expense | expense | Counter-account for promotional MPT |
+| SYS_REWARD_EXPENSE | Legacy reward issuance expense | expense | Retained for compatibility; not the funding source for new Rewards grants |
+| SYS_PROMO_EXPENSE | Promotional issuance expense | expense | Counter-account for separately authorized promotional credits |
 | SYS_MPT_REDEMPTION | MPT redemption | income | Counter-account when MPT is consumed for an ecosystem benefit |
+| SYS_REWARD_TREASURY | Funded MPT reward treasury | liability | Finite MPT balance backing authorized Rewards grants |
+| SYS_REWARD_FUNDING | Reward treasury funding control | equity | Counter-account when funded MPT capacity is added to the treasury |
 
 User wallet accounts are liability accounts with one of the three provenance buckets.
 
-These are MPT-denominated operational accounts, not a substitute for BRL bookkeeping or statutory accounting. A qualified accountant must validate the final chart and treatment before real payments.
+These are MPT-denominated operational accounts, not a substitute for BRL bookkeeping or statutory accounting. The BRL funding records and the MPT treasury ledger must be reconciled but remain separate accounting domains. A qualified accountant must validate the final chart and treatment before real payments.
 
-## 5. Balanced transaction examples
+## 5. Funded Rewards allocations
 
-### Purchased issuance: 500 MPT
+The Core stores finite integer-MPT allocations in `reward_mpt_allocations`. Each allocation identifies its funding origin (`sales_share` or `extraordinary`), a unique source reference, its original authorized amount, remaining amount, consumed amount, and scoped idempotency key.
 
-| Account | Amount |
-| --- | ---: |
-| SYS_MPT_ISSUANCE | +500 |
-| User purchased liability | -500 |
-| **Total** | **0** |
+The database enforces:
 
-### Earned reward: 100 MPT
+`allocated_amount = remaining_amount + consumed_amount`
 
-| Account | Amount |
-| --- | ---: |
-| SYS_REWARD_EXPENSE | +100 |
-| User earned liability | -100 |
-| **Total** | **0** |
+The immutable `reward_mpt_allocation_movements` table links each funding or grant movement to a balanced ledger transaction. Deferred constraints verify that:
+- A funding movement credits `SYS_REWARD_TREASURY` by exactly the recorded amount.
+- A grant movement debits `SYS_REWARD_TREASURY` by exactly the recorded amount.
+- Allocation counters reconcile to immutable funding and grant movement history at commit.
+- Allocation identity, source reference, and original funded amount cannot be rewritten or deleted.
 
-### Promotional grant: 50 MPT
+A funded allocation is not itself a BRL balance. Rewards Treasury remains responsible for the 7% calculation, package-price snapshot, rounding down, BRL residuals, refunds, chargebacks, and extraordinary funding authorization. It submits an authorized integer-MPT allocation to the Core; the Core records the allocation and its funding ledger transaction.
+
+### Funding a 100 MPT allocation
 
 | Account | Amount |
 | --- | ---: |
-| SYS_PROMO_EXPENSE | +50 |
-| User promotional liability | -50 |
+| SYS_REWARD_FUNDING | +100 |
+| SYS_REWARD_TREASURY | -100 |
 | **Total** | **0** |
 
-### Redemption: 120 MPT
-
-If the approved spending policy allocates 20 promotional, 40 earned, and 60 purchased MPT:
+### Granting 40 MPT from that allocation
 
 | Account | Amount |
 | --- | ---: |
-| User promotional liability | +20 |
-| User earned liability | +40 |
-| User purchased liability | +60 |
-| SYS_MPT_REDEMPTION | -120 |
+| SYS_REWARD_TREASURY | +40 |
+| User earned liability | -40 |
 | **Total** | **0** |
 
-The last example illustrates accounting only; the bucket allocation is not yet approved.
+After the grant, the allocation has 60 MPT remaining and 40 MPT consumed. The treasury liability balance is reduced by 40 MPT.
+
+The legacy `SYS_REWARD_EXPENSE` account is not a source of new funded reward credits. A later application-service change must ensure that generic wallet credit operations cannot bypass the funded allocation path for the earned bucket.
 
 ## 6. Idempotency
 
 Every financial write must provide:
-
-- idempotency_scope: stable integration/client identifier.
-- idempotency_key: stable operation key, e.g. the originating Discord interaction ID.
-- request_hash: SHA-256 of a canonical representation of the request.
+- `idempotency_scope`: stable integration/client identifier.
+- `idempotency_key`: stable operation key.
+- `request_hash`: SHA-256 of a canonical representation of the request.
 - Optional external provider and payment identifiers.
 
-The database enforces uniqueness of (idempotency_scope, idempotency_key) and, when present, (external_provider, external_payment_id).
+The database enforces uniqueness of `(idempotency_scope, idempotency_key)` and, when present, `(external_provider, external_payment_id)`.
 
-Application behavior must be:
-
+Application behavior:
 1. Same scope, key, and hash: return the original operation result.
 2. Same scope and key with a different hash: return a conflict; do not mutate the ledger.
 3. Repeated provider payment identifier: never issue MPT twice.
@@ -120,18 +110,16 @@ The database stores the hash but does not canonicalize arbitrary request JSON. C
 
 ## 7. Atomic posting and concurrency
 
-A future posting service must use one PostgreSQL transaction for:
-
+A financial write must use one PostgreSQL transaction for:
 1. Claiming the idempotency key.
-2. Locking affected wallet projection rows using SELECT FOR UPDATE in a deterministic order.
-3. Checking wallet status and available bucket balances.
+2. Locking affected allocation and wallet rows in a deterministic order.
+3. Checking allocation capacity, wallet status, and applicable limits.
 4. Creating the ledger transaction and all postings.
-5. Updating the linked projection rows.
-6. Committing the operation result.
+5. Updating allocation counters and wallet projections.
+6. Inserting immutable allocation movement records.
+7. Committing the operation result.
 
-If any step fails, the entire transaction rolls back.
-
-Concurrent spends against one wallet must serialize on the projection rows. A transaction must never rely on a balance read performed before acquiring the row locks.
+If any step fails, the entire transaction rolls back. Concurrent grants against one allocation must serialize on its allocation row. A transaction must never rely on a balance read performed before acquiring the row locks.
 
 ## 8. Projection and reconciliation
 
@@ -139,34 +127,35 @@ For each wallet and bucket, the projection is linked to its corresponding ledger
 
 The expected projection value is:
 
-expected_balance = -SUM(ledger_postings.amount)
+`expected_balance = -SUM(ledger_postings.amount)`
 
-A reconciliation job must compare every projection row with the aggregate of its ledger postings, including accounts whose aggregate is zero. Divergence must alert operators and place the affected wallet into a safe operational state; automatic balance rewriting is prohibited.
+A reconciliation job must compare every projection row with the aggregate of its ledger postings, including accounts whose aggregate is zero. The Rewards treasury balance must also reconcile to the sum of remaining funded allocations. Divergence must alert operators and block new grants; automatic balance rewriting is prohibited.
 
 ## 9. Immutability and corrections
 
 The database migration enforces:
-
 - At least two postings and zero signed sum at commit.
 - No zero-value postings.
 - No UPDATE, DELETE, or TRUNCATE of ledger history.
 - No posting may be appended after the transaction that created its parent ledger transaction has committed.
-- Corrections must use compensating transactions.
+- Reward allocation source identity and original amount are immutable.
+- Allocation movement history is append-only.
+- Corrections require compensating transactions and explicit allocation adjustments; historical records are never erased.
 
 These protections are defense in depth, not protection against a PostgreSQL superuser or an attacker who controls the database host. Production must use separate migration and runtime roles, restricted network access, external backups, and independently stored audit checkpoints.
 
 ## 10. Refunds, reversals, and expiry
 
-A reversal must reference the original transaction and create new balanced postings. It must never erase the original history.
+A payment adjustment must reference the original sale and its original package-price snapshot. A BRL refund or chargeback changes the Rewards funding calculation in the Treasury domain. It does not directly rewrite an MPT allocation or erase a grant.
 
-The schema does not decide what happens when purchased credits have already been spent, whether promotional credits expire, or whether an entitlement can be revoked after delivery. Those are product, consumer-protection, and accounting policies requiring explicit approval.
+If the affected MPT has already been distributed, Treasury records the resulting deficit and blocks further distribution until it is covered by future eligible funding or an authorized extraordinary top-up. Legitimate recipients are not automatically debited. Any correction to MPT ledger history requires a compensating transaction.
 
 ## 11. Cryptographic audit evolution
 
 A later phase may add canonical transaction digests, Merkle roots, and signed periodic checkpoints. Checkpoint metadata must identify the hash/signature algorithm, key version, and canonical encoding version.
 
-Post-quantum signatures such as ML-DSA-65 may be evaluated for checkpoint signatures after reviewing maintained, audited implementations. This is not required for the initial ledger invariants and must not delay them.
+Post-quantum signatures such as ML-DSA-65 may be evaluated for checkpoint signatures after reviewing maintained, audited implementations. This is not required for the initial ledger invariants.
 
 ## 12. Acceptance tests
 
-The PostgreSQL integration harness in scripts/test-ledger-schema.sh verifies core schema invariants. Before any financial API is released, add application-level tests for concurrent spends, idempotency races, request-hash conflicts, projection reconciliation, wallet freezing, payment webhook replay, and complete rollback after injected failures.
+The PostgreSQL integration harness in `scripts/test-ledger-schema.sh` verifies ledger invariants, funded treasury allocations, partial grant consumption, allocation reconciliation, and immutability. Application-level tests must additionally cover concurrent grants, idempotency races, request-hash conflicts, projection reconciliation, wallet freezing, payment webhook replay, and complete rollback after injected failures.
