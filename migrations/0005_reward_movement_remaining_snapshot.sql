@@ -41,7 +41,7 @@ ALTER TABLE reward_mpt_allocation_movements
 CREATE OR REPLACE FUNCTION reward_assert_allocation_reconciled()
 RETURNS trigger
 LANGUAGE plpgsql
-AS $
+AS $reward_snapshot$
 DECLARE
     target_allocation_id UUID;
     expected_funding NUMERIC;
@@ -109,6 +109,6 @@ BEGIN
 
     RETURN NULL;
 END;
-$;
+$reward_snapshot$;
 
 COMMIT;
