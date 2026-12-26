@@ -33,6 +33,7 @@ impl IntegrationScope {
 #[derive(Debug, Clone)]
 pub struct CreateIntegration {
     pub name: String,
+    pub platform: String,
     pub scopes: Vec<IntegrationScope>,
     pub expires_at: Option<DateTime<Utc>>,
 }
@@ -50,6 +51,7 @@ pub struct IntegrationApiKeyReceipt {
 pub struct AuthenticatedIntegration {
     pub integration_id: Uuid,
     pub name: String,
+    pub platform: Option<String>,
     pub scopes: Vec<IntegrationScope>,
 }
 
@@ -71,6 +73,8 @@ impl AuthenticatedIntegration {
 pub enum IntegrationAuthError {
     #[error("integration name must contain 1-80 non-whitespace characters")]
     InvalidName,
+    #[error("integration platform must be 2-32 lowercase ASCII letters, digits, '-' or '_'")]
+    InvalidPlatform,
     #[error("at least one valid, unique integration scope is required")]
     InvalidScopes,
     #[error("integration does not exist or is not active")]
@@ -99,16 +103,18 @@ pub async fn create_integration(
     if name.is_empty() || name.chars().count() > 80 {
         return Err(IntegrationAuthError::InvalidName);
     }
+    let platform = normalize_platform(&request.platform)?;
     validate_scopes(&request.scopes)?;
     validate_expiry(request.expires_at)?;
 
     let mut tx = pool.begin().await?;
     let integration_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO integration_clients (name)
-         VALUES ($1)
+        "INSERT INTO integration_clients (name, platform)
+         VALUES ($1, $2)
          RETURNING id",
     )
     .bind(name)
+    .bind(platform)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -169,7 +175,7 @@ pub async fn authenticate_integration(
         return Err(IntegrationAuthError::InvalidToken);
     }
 
-    let row = sqlx::query_as::<_, (Uuid, String, Vec<String>)>(
+    let row = sqlx::query_as::<_, (Uuid, String, Option<String>, Vec<String>)>(
         "UPDATE integration_api_keys AS api_key
             SET last_used_at = now()
            FROM integration_clients AS client
@@ -179,7 +185,7 @@ pub async fn authenticate_integration(
             AND api_key.revoked_at IS NULL
             AND (api_key.expires_at IS NULL OR api_key.expires_at > now())
             AND client.status = 'active'
-          RETURNING client.id, client.name, api_key.scopes",
+          RETURNING client.id, client.name, client.platform, api_key.scopes",
     )
     .bind(key_id)
     .bind(token)
@@ -187,16 +193,11 @@ pub async fn authenticate_integration(
     .await?
     .ok_or(IntegrationAuthError::InvalidToken)?;
 
-    let scopes = row
-        .2
-        .iter()
-        .map(|scope| parse_scope(scope))
-        .collect::<Result<Vec<_>, _>>()?;
-
     Ok(AuthenticatedIntegration {
         integration_id: row.0,
         name: row.1,
-        scopes,
+        platform: row.2,
+        scopes: row.3.iter().map(|scope| parse_scope(scope)).collect::<Result<Vec<_>, _>>()?,
     })
 }
 
@@ -251,6 +252,18 @@ async fn insert_api_key(
         key_id,
         token,
     })
+}
+
+fn normalize_platform(platform: &str) -> Result<String, IntegrationAuthError> {
+    let normalized = platform.trim().to_ascii_lowercase();
+    let valid = (2..=32).contains(&normalized.len())
+        && normalized.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_".contains(&byte)
+        });
+    if !valid {
+        return Err(IntegrationAuthError::InvalidPlatform);
+    }
+    Ok(normalized)
 }
 
 fn validate_scopes(scopes: &[IntegrationScope]) -> Result<(), IntegrationAuthError> {
@@ -313,6 +326,7 @@ mod tests {
             &pool,
             CreateIntegration {
                 name: "Test integration".to_owned(),
+                platform: "test-platform".to_owned(),
                 scopes: vec![IntegrationScope::IdentityRead, IntegrationScope::WalletRead],
                 expires_at: None,
             },
@@ -325,6 +339,7 @@ mod tests {
             .expect("authenticate issued API key");
         assert_eq!(authenticated.integration_id, receipt.integration_id);
         assert_eq!(authenticated.name, "Test integration");
+        assert_eq!(authenticated.platform.as_deref(), Some("test-platform"));
         assert!(authenticated.has_scope(IntegrationScope::WalletRead));
         assert!(!authenticated.has_scope(IntegrationScope::WalletWrite));
         assert!(
