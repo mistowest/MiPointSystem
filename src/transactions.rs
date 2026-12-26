@@ -426,6 +426,103 @@ mod tests {
         .expect("inspect concurrent ledger transaction");
         assert_eq!(concurrent_transaction_postings, (2, 0));
 
+        // A frozen wallet must reject both credits and debits without changing
+        // its projection or appending ledger entries.
+        sqlx::query("UPDATE wallets SET status = 'frozen' WHERE id = $1")
+            .bind(provisioned.wallet_id)
+            .execute(&pool)
+            .await
+            .expect("freeze wallet");
+
+        for (direction, key) in [
+            (WalletTransactionDirection::Credit, format!("frozen-credit-{suffix}")),
+            (WalletTransactionDirection::Debit, format!("frozen-debit-{suffix}")),
+        ] {
+            let frozen_result =
+                apply_wallet_transaction(&pool, make_request(direction, 1, key)).await;
+            assert!(matches!(
+                frozen_result,
+                Err(WalletTransactionError::WalletInactive)
+            ));
+        }
+
+        let frozen_balance: i64 = sqlx::query_scalar(
+            "SELECT balance FROM wallet_balances WHERE wallet_id = $1 AND bucket = 'purchased'",
+        )
+        .bind(provisioned.wallet_id)
+        .fetch_one(&pool)
+        .await
+        .expect("read frozen wallet balance");
+        assert_eq!(frozen_balance, 85);
+
+        sqlx::query("UPDATE wallets SET status = 'active' WHERE id = $1")
+            .bind(provisioned.wallet_id)
+            .execute(&pool)
+            .await
+            .expect("reactivate wallet for owner-status test");
+
+        // BIGINT overflow must roll back the transaction and leave both the
+        // projection and immutable ledger unchanged.
+        let overflow_platform = format!("overflow-{}", &suffix[..8]);
+        let overflow_external_id = format!("overflow-user-{suffix}");
+        let overflow_wallet =
+            crate::identity::register_verified_identity(&pool, &overflow_platform, &overflow_external_id)
+                .await
+                .expect("provision overflow test wallet");
+        let overflow_scope = format!("overflow-test-{suffix}");
+        let max_credit = ApplyWalletTransaction {
+            wallet_id: overflow_wallet.wallet_id,
+            bucket: WalletBucket::Purchased,
+            direction: WalletTransactionDirection::Credit,
+            amount: i64::MAX,
+            transaction_type: "test_adjustment".to_owned(),
+            description: "Maximum supported BIGINT balance".to_owned(),
+            idempotency_scope: overflow_scope.clone(),
+            idempotency_key: format!("max-credit-{suffix}"),
+        };
+        apply_wallet_transaction(&pool, max_credit)
+            .await
+            .expect("credit maximum BIGINT amount");
+
+        let overflow_attempt = ApplyWalletTransaction {
+            wallet_id: overflow_wallet.wallet_id,
+            bucket: WalletBucket::Purchased,
+            direction: WalletTransactionDirection::Credit,
+            amount: 1,
+            transaction_type: "test_adjustment".to_owned(),
+            description: "Must overflow BIGINT".to_owned(),
+            idempotency_scope: overflow_scope.clone(),
+            idempotency_key: format!("overflow-credit-{suffix}"),
+        };
+        let overflow_result = apply_wallet_transaction(&pool, overflow_attempt).await;
+        assert!(matches!(
+            overflow_result,
+            Err(WalletTransactionError::Database(ref error))
+                if error.as_database_error()
+                    .and_then(|database_error| database_error.code())
+                    .as_deref() == Some("22003")
+        ));
+
+        let overflow_balance: i64 = sqlx::query_scalar(
+            "SELECT balance FROM wallet_balances WHERE wallet_id = $1 AND bucket = 'purchased'",
+        )
+        .bind(overflow_wallet.wallet_id)
+        .fetch_one(&pool)
+        .await
+        .expect("read balance after rejected overflow");
+        assert_eq!(overflow_balance, i64::MAX);
+
+        let overflow_transaction_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM ledger_transactions
+              WHERE idempotency_scope = $1 AND idempotency_key = $2",
+        )
+        .bind(&overflow_scope)
+        .bind(format!("overflow-credit-{suffix}"))
+        .fetch_one(&pool)
+        .await
+        .expect("verify overflow transaction was rolled back");
+        assert_eq!(overflow_transaction_count, 0);
+
         sqlx::query("UPDATE users SET status = 'suspended' WHERE id = $1")
             .bind(provisioned.user_id)
             .execute(&pool)
