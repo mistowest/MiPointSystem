@@ -106,8 +106,8 @@ pub async fn apply_wallet_transaction(
     sqlx::query(
         "SELECT pg_advisory_xact_lock(hashtextextended(jsonb_build_array($1, $2)::text, 0))",
     )
-    .bind(&request.idempotency_scope)
-    .bind(&request.idempotency_key)
+    .bind(request.idempotency_scope.trim())
+    .bind(request.idempotency_key.trim())
     .execute(&mut *tx)
     .await?;
 
@@ -116,8 +116,8 @@ pub async fn apply_wallet_transaction(
            FROM ledger_transactions
           WHERE idempotency_scope = $1 AND idempotency_key = $2",
     )
-    .bind(&request.idempotency_scope)
-    .bind(&request.idempotency_key)
+    .bind(request.idempotency_scope.trim())
+    .bind(request.idempotency_key.trim())
     .fetch_optional(&mut *tx)
     .await?
     {
@@ -182,8 +182,8 @@ pub async fn apply_wallet_transaction(
          VALUES ($1, $2, $3, $4, $5)
          RETURNING id",
     )
-    .bind(&request.idempotency_key)
-    .bind(&request.idempotency_scope)
+    .bind(request.idempotency_key.trim())
+    .bind(request.idempotency_scope.trim())
     .bind(&request_hash)
     .bind(&request.transaction_type)
     .bind(&request.description)
