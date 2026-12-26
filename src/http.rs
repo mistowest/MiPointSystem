@@ -336,6 +336,9 @@ mod tests {
     use super::*;
     use crate::identity::register_verified_identity;
     use crate::integrations::{CreateIntegration, IntegrationScope, create_integration};
+    use crate::transactions::{
+        ApplyWalletTransaction, WalletBucket, WalletTransactionDirection, apply_wallet_transaction,
+    };
     use tower::ServiceExt;
 
     #[tokio::test]
@@ -400,6 +403,50 @@ mod tests {
             .await
             .expect("execute wallet request");
         assert_eq!(wallet_response.status(), StatusCode::OK);
+
+        let wallet = register_verified_identity(&pool, "http-test", &external_user_id)
+            .await
+            .expect("resolve history test wallet");
+        apply_wallet_transaction(
+            &pool,
+            ApplyWalletTransaction {
+                wallet_id: wallet.wallet_id,
+                bucket: WalletBucket::Purchased,
+                direction: WalletTransactionDirection::Credit,
+                amount: 25,
+                transaction_type: "purchase".to_owned(),
+                description: "HTTP history test purchase".to_owned(),
+                idempotency_scope: format!("http-history-{external_user_id}"),
+                idempotency_key: "purchase-1".to_owned(),
+            },
+        )
+        .await
+        .expect("create wallet history transaction");
+        let history_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/v1/wallet/history?external_user_id={external_user_id}&limit=10"))
+                    .header(AUTHORIZATION, format!("Bearer {}", receipt.token))
+                    .body(Body::empty())
+                    .expect("build wallet history request"),
+            )
+            .await
+            .expect("execute wallet history request");
+        assert_eq!(history_response.status(), StatusCode::OK);
+
+        let invalid_cursor = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/v1/wallet/history?external_user_id={external_user_id}&before_created_at=2026-01-01T00:00:00Z"))
+                    .header(AUTHORIZATION, format!("Bearer {}", receipt.token))
+                    .body(Body::empty())
+                    .expect("build invalid cursor request"),
+            )
+            .await
+            .expect("execute invalid cursor request");
+        assert_eq!(invalid_cursor.status(), StatusCode::BAD_REQUEST);
 
         let no_wallet_scope = create_integration(
             &pool,
