@@ -1,4 +1,3 @@
-use chrono::{DateTime, Utc};
 use axum::{
     Json, Router,
     body::Body,
@@ -8,16 +7,17 @@ use axum::{
     response::Response,
     routing::get,
 };
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
-use crate::integrations::{
-    AuthenticatedIntegration, IntegrationAuthError, IntegrationScope, authenticate_integration,
-};
 use crate::history::{
     TransactionCursor, WalletHistoryError, get_wallet_transaction_history,
+};
+use crate::integrations::{
+    AuthenticatedIntegration, IntegrationAuthError, IntegrationScope, authenticate_integration,
 };
 use crate::wallet::{
     WalletQueryError, get_wallet_balance_by_identity, get_wallet_by_identity,
