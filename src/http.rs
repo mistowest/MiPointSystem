@@ -50,10 +50,10 @@ struct WalletLookupQuery {
 #[derive(Serialize)]
 struct WalletResponse {
     status: String,
-    purchased: i64,
-    earned: i64,
-    promotional: i64,
-    total: i128,
+    purchased: String,
+    earned: String,
+    promotional: String,
+    total: String,
 }
 
 #[derive(Serialize)]
@@ -167,10 +167,10 @@ async fn current_wallet(
     match get_wallet_balance_by_identity(&state.db, platform, &query.external_user_id).await {
         Ok(balance) => Ok(Json(WalletResponse {
             status: balance.wallet_status,
-            purchased: balance.purchased,
-            earned: balance.earned,
-            promotional: balance.promotional,
-            total: balance.total,
+            purchased: balance.purchased.to_string(),
+            earned: balance.earned.to_string(),
+            promotional: balance.promotional.to_string(),
+            total: balance.total.to_string(),
         })),
         Err(WalletQueryError::InvalidExternalUserId) => {
             Err(api_error(StatusCode::BAD_REQUEST, "invalid_external_user_id"))
