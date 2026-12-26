@@ -88,7 +88,7 @@ A funded allocation is not itself a BRL balance. Rewards Treasury remains respon
 
 After the grant, the allocation has 60 MPT remaining and 40 MPT consumed. The treasury liability balance is reduced by 40 MPT.
 
-The legacy `SYS_REWARD_EXPENSE` account is not a source of new funded reward credits. A later application-service change must ensure that generic wallet credit operations cannot bypass the funded allocation path for the earned bucket.
+The legacy `SYS_REWARD_EXPENSE` account is not a source of new funded reward credits. The database guard in migration `0004_funded_earned_credit_guard.sql` rejects any new credit to an earned wallet liability unless the same balanced transaction debits `SYS_REWARD_TREASURY` for the exact amount. This prevents generic wallet-credit paths from bypassing funded allocations at the ledger boundary.
 
 ## 6. Idempotency
 
@@ -158,4 +158,4 @@ Post-quantum signatures such as ML-DSA-65 may be evaluated for checkpoint signat
 
 ## 12. Acceptance tests
 
-The PostgreSQL integration harness in `scripts/test-ledger-schema.sh` verifies ledger invariants, funded treasury allocations, partial grant consumption, allocation reconciliation, and immutability. Application-level tests must additionally cover concurrent grants, idempotency races, request-hash conflicts, projection reconciliation, wallet freezing, payment webhook replay, and complete rollback after injected failures.
+The PostgreSQL integration harness in `scripts/test-ledger-schema.sh` verifies ledger invariants, funded treasury allocations, partial grant consumption, allocation reconciliation, immutability, and rejection of unfunded earned credits. Application-level tests must additionally cover concurrent grants, idempotency races, request-hash conflicts, projection reconciliation, wallet freezing, payment webhook replay, and complete rollback after injected failures.
