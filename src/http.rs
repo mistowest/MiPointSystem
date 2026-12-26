@@ -172,15 +172,19 @@ async fn current_wallet(
             promotional: balance.promotional.to_string(),
             total: balance.total.to_string(),
         })),
-        Err(WalletQueryError::InvalidExternalUserId) => {
-            Err(api_error(StatusCode::BAD_REQUEST, "invalid_external_user_id"))
-        }
+        Err(WalletQueryError::InvalidExternalUserId) => Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_external_user_id",
+        )),
         Err(WalletQueryError::WalletNotFound) => {
             Err(api_error(StatusCode::NOT_FOUND, "wallet_not_found"))
         }
         Err(error) => {
             tracing::error!(%error, "wallet balance query failed");
-            Err(api_error(StatusCode::SERVICE_UNAVAILABLE, "wallet_unavailable"))
+            Err(api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "wallet_unavailable",
+            ))
         }
     }
 }
@@ -288,7 +292,9 @@ mod tests {
         let cross_platform = app
             .oneshot(
                 Request::builder()
-                    .uri(format!("/v1/wallet?external_user_id={other_platform_user_id}"))
+                    .uri(format!(
+                        "/v1/wallet?external_user_id={other_platform_user_id}"
+                    ))
                     .header(AUTHORIZATION, format!("Bearer {}", receipt.token))
                     .body(Body::empty())
                     .expect("build cross-platform request"),
