@@ -62,11 +62,12 @@ The database enforces:
 
 `allocated_amount = remaining_amount + consumed_amount`
 
-The immutable `reward_mpt_allocation_movements` table links each funding or grant movement to a balanced ledger transaction. Deferred constraints verify that:
+The immutable `reward_mpt_allocation_movements` table links each funding or grant movement to a balanced ledger transaction and stores `remaining_after`, the exact allocation balance immediately after that movement. Idempotent replays return this stored snapshot rather than a later, changed balance. Deferred constraints verify that:
 - A funding movement credits `SYS_REWARD_TREASURY` by exactly the recorded amount.
 - A grant movement debits `SYS_REWARD_TREASURY` by exactly the recorded amount.
 - Allocation counters reconcile to immutable funding and grant movement history at commit.
 - Allocation identity, source reference, and original funded amount cannot be rewritten or deleted.
+- Movement amount and post-movement balance snapshots are immutable.
 
 A funded allocation is not itself a BRL balance. Rewards Treasury remains responsible for the 7% calculation, package-price snapshot, rounding down, BRL residuals, refunds, chargebacks, and extraordinary funding authorization. It submits an authorized integer-MPT allocation to the Core; the Core records the allocation and its funding ledger transaction.
 
@@ -158,4 +159,4 @@ Post-quantum signatures such as ML-DSA-65 may be evaluated for checkpoint signat
 
 ## 12. Acceptance tests
 
-The PostgreSQL integration harness in `scripts/test-ledger-schema.sh` verifies ledger invariants, funded treasury allocations, partial grant consumption, allocation reconciliation, immutability, and rejection of unfunded earned credits. Application-level tests must additionally cover concurrent grants, idempotency races, request-hash conflicts, projection reconciliation, wallet freezing, payment webhook replay, and complete rollback after injected failures.
+The PostgreSQL integration harness in `scripts/test-ledger-schema.sh` verifies ledger invariants, funded treasury allocations, partial grant consumption, immutable post-movement balance snapshots, allocation reconciliation, immutability, and rejection of unfunded earned credits. Application-level tests must additionally cover concurrent grants, idempotency races, request-hash conflicts, projection reconciliation, wallet freezing, payment webhook replay, and complete rollback after injected failures.
