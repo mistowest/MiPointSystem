@@ -673,13 +673,9 @@ mod tests {
         }
 
         let app = router(pool.clone());
-        let body = serde_json::json!({
-            "external_user_id": external_user_id,
-            "amount": 80,
-            "description": "Test ecosystem purchase",
-            "idempotency_key": format!("purchase-{suffix}")
-        });
-        let request_body = body.to_string();
+        let request_body = format!(
+            r#"{{"external_user_id":"{external_user_id}","amount":80,"description":"Test ecosystem purchase","idempotency_key":"purchase-{suffix}"}}"#
+        );
         let first = app
             .clone()
             .oneshot(
