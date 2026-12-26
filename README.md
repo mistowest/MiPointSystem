@@ -1,0 +1,72 @@
+# MiPointSystem
+
+Platform-agnostic core for the MiPoint community credit system.
+
+MiPointSystem is the source of truth for identities, wallets, accounting, payments, rewards and entitlements. Platform clients (starting with the separate Banco MisTer Discord bot) integrate through its versioned API. The core must not depend on Discord and clients must never mutate balances or access the database directly.
+
+## Current status
+
+**Foundation / Phase 0**
+
+- Rust HTTP service using Axum and Tokio.
+- PostgreSQL connection pool and SQLx migrations.
+- Liveness endpoint: `GET /health`.
+- Readiness endpoint with database check: `GET /ready`.
+- Initial schema for users, linked platform identities, wallets and double-entry ledger primitives.
+- Docker image and Compose deployment baseline.
+
+No balance mutation, payment, reward or store endpoint is exposed yet.
+
+## Technology
+
+- Rust 2024 edition
+- Axum + Tokio
+- PostgreSQL + SQLx
+- Docker / Docker Compose (Dokploy deployment target)
+
+## Run locally
+
+1. Install Rust 1.85+ and PostgreSQL 17.
+2. Create a database and user.
+3. Copy `.env.example` to `.env` and set `DATABASE_URL`.
+4. Start the API:
+
+```bash
+cargo run
+```
+
+The service applies pending SQLx migrations on startup.
+
+- `GET http://localhost:3000/health`
+- `GET http://localhost:3000/ready`
+
+## Run with Docker Compose
+
+Set `POSTGRES_PASSWORD` and then run:
+
+```bash
+docker compose up --build
+```
+
+## Domain invariants
+
+- One global MiPoint wallet per MiPoint user.
+- External platform identities are explicitly linked and unique per platform.
+- Integer amounts only; never use floating point for MiPoints.
+- The ledger is the source of truth; wallet balances are projections.
+- Every future financial mutation must be atomic, idempotent and auditable.
+- Discord-specific behavior belongs in `banco-mister-bot-discord`, not here.
+
+## Planned modules
+
+1. Identity and integration authentication.
+2. Wallet queries and ledger posting service.
+3. Versioned API contracts, scopes and idempotency.
+4. Rewards and economy rules.
+5. Catalog, orders and entitlements.
+6. Z.PAY Pix adapter and verified webhooks.
+7. Audit checkpoints, operational hardening and Dokploy deployment.
+
+## Security
+
+Do not commit secrets. Do not expose PostgreSQL publicly. Payment credentials and integration tokens must be stored as deployment secrets. Production payment activation requires provider, platform, legal and accounting review.
