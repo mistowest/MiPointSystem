@@ -21,4 +21,14 @@ CREATE TABLE mpt_reconciliation_state (
 
 INSERT INTO mpt_reconciliation_state (id, healthy) VALUES (1, false);
 
+CREATE TRIGGER mpt_reconciliation_runs_immutable
+BEFORE UPDATE OR DELETE OR TRUNCATE ON mpt_reconciliation_runs
+FOR EACH STATEMENT
+EXECUTE FUNCTION ledger_reject_mutation();
+
+CREATE TRIGGER mpt_reconciliation_state_protect_singleton
+BEFORE DELETE OR TRUNCATE ON mpt_reconciliation_state
+FOR EACH STATEMENT
+EXECUTE FUNCTION ledger_reject_mutation();
+
 COMMIT;
