@@ -10,6 +10,7 @@ psql_cmd=(psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1)
 "${psql_cmd[@]}" -f "$root/migrations/0002_ledger_invariants.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0003_reward_mpt_allocations.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0004_funded_earned_credit_guard.sql"
+"${psql_cmd[@]}" -f "$root/migrations/0005_reward_movement_remaining_snapshot.sql"
 
 user_id="00000000-0000-4000-8000-000000000001"
 wallet_id="00000000-0000-4000-8000-000000000002"
@@ -70,9 +71,9 @@ VALUES
     ('$reward_allocation_id', 'sales_share', 'sale:test-100',
      100, 100, 0, 'integration:rewards', 'allocation:test-100');
 INSERT INTO reward_mpt_allocation_movements
-    (allocation_id, ledger_transaction_id, movement_type, amount)
+    (allocation_id, ledger_transaction_id, movement_type, amount, remaining_after)
 VALUES
-    ('$reward_allocation_id', '$reward_funding_tx', 'funding', 100);
+    ('$reward_allocation_id', '$reward_funding_tx', 'funding', 100, 100);
 COMMIT;
 
 BEGIN;
@@ -89,9 +90,9 @@ UPDATE reward_mpt_allocations
    SET remaining_amount = 60, consumed_amount = 40
  WHERE id = '$reward_allocation_id';
 INSERT INTO reward_mpt_allocation_movements
-    (allocation_id, ledger_transaction_id, movement_type, amount)
+    (allocation_id, ledger_transaction_id, movement_type, amount, remaining_after)
 VALUES
-    ('$reward_allocation_id', '$reward_grant_tx', 'grant', 40);
+    ('$reward_allocation_id', '$reward_grant_tx', 'grant', 40, 60);
 COMMIT;
 
 DO \$\$
