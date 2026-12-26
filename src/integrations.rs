@@ -166,13 +166,12 @@ pub async fn configure_integration_platform(
 ) -> Result<(), IntegrationAuthError> {
     let platform = normalize_platform(platform)?;
     let mut tx = pool.begin().await?;
-    let current: Option<String> = sqlx::query_scalar(
-        "SELECT platform FROM integration_clients WHERE id = $1 FOR UPDATE",
-    )
-    .bind(integration_id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(IntegrationAuthError::IntegrationNotFound)?;
+    let current: Option<String> =
+        sqlx::query_scalar("SELECT platform FROM integration_clients WHERE id = $1 FOR UPDATE")
+            .bind(integration_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(IntegrationAuthError::IntegrationNotFound)?;
 
     match current {
         Some(current) if current == platform => {
@@ -236,7 +235,11 @@ pub async fn authenticate_integration(
         integration_id: row.0,
         name: row.1,
         platform: row.2,
-        scopes: row.3.iter().map(|scope| parse_scope(scope)).collect::<Result<Vec<_>, _>>()?,
+        scopes: row
+            .3
+            .iter()
+            .map(|scope| parse_scope(scope))
+            .collect::<Result<Vec<_>, _>>()?,
     })
 }
 
