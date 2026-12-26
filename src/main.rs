@@ -3,6 +3,7 @@ mod db;
 pub mod history;
 mod http;
 pub mod identity;
+pub mod transactions;
 pub mod wallet;
 
 use std::net::SocketAddr;
