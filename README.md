@@ -23,7 +23,7 @@ No balance mutation, payment, reward or store HTTP endpoint is exposed yet. The 
 
 ## Ledger design
 
-The current ledger model and its pending economic decisions are documented in [docs/LEDGER_SPEC.md](docs/LEDGER_SPEC.md). The database migration enforces structural invariants; application-level posting, idempotency conflict handling, concurrency control and reconciliation are still to be implemented before financial operations can be enabled.
+The current ledger model and its pending economic decisions are documented in [docs/LEDGER_SPEC.md](docs/LEDGER_SPEC.md). The internal wallet and funded Rewards services now provide atomic posting, scoped idempotency and allocation-level concurrency control. Reconciliation workers, integration authentication, authorization and versioned HTTP contracts are still required before financial operations can be exposed.
 
 Run the schema invariant tests against an empty PostgreSQL 17 database:
 
