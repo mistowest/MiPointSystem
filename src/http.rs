@@ -1,7 +1,20 @@
-use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
+use axum::{
+    Json, Router,
+    body::Body,
+    extract::{Extension, State},
+    http::{Request, StatusCode, header::AUTHORIZATION},
+    middleware::{self, Next},
+    response::Response,
+    routing::get,
+};
 use serde::Serialize;
 use sqlx::PgPool;
 use tower_http::trace::TraceLayer;
+use uuid::Uuid;
+
+use crate::integrations::{
+    AuthenticatedIntegration, IntegrationAuthError, authenticate_integration,
+};
 
 #[derive(Clone)]
 struct AppState {
@@ -20,12 +33,26 @@ struct ReadinessResponse {
     database: &'static str,
 }
 
+#[derive(Serialize)]
+struct IntegrationResponse {
+    integration_id: Uuid,
+    name: String,
+    scopes: Vec<String>,
+}
+
 pub fn router(pool: PgPool) -> Router {
-    let state = AppState { db: pool };
+    let state = AppState { db: pool.clone() };
+    let protected_api = Router::new()
+        .route("/integration", get(current_integration))
+        .route_layer(middleware::from_fn_with_state(
+            pool,
+            authenticate_request,
+        ));
 
     Router::new()
         .route("/health", get(health))
         .route("/ready", get(readiness))
+        .nest("/v1", protected_api)
         .with_state(state)
         .layer(TraceLayer::new_for_http())
 }
@@ -55,5 +82,100 @@ async fn readiness(
                 }),
             ))
         }
+    }
+}
+
+async fn authenticate_request(
+    State(pool): State<PgPool>,
+    mut request: Request<Body>,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    let token = request
+        .headers()
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .filter(|token| !token.trim().is_empty())
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+
+    let integration = match authenticate_integration(&pool, token).await {
+        Ok(integration) => integration,
+        Err(IntegrationAuthError::InvalidToken) => return Err(StatusCode::UNAUTHORIZED),
+        Err(error) => {
+            tracing::error!(%error, "integration authentication failed");
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+    };
+
+    request.extensions_mut().insert(integration);
+    Ok(next.run(request).await)
+}
+
+async fn current_integration(
+    Extension(integration): Extension<AuthenticatedIntegration>,
+) -> Json<IntegrationResponse> {
+    Json(IntegrationResponse {
+        integration_id: integration.integration_id,
+        name: integration.name,
+        scopes: integration
+            .scopes
+            .iter()
+            .map(|scope| scope.as_str().to_owned())
+            .collect(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::integrations::{CreateIntegration, IntegrationScope, create_integration};
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn versioned_integration_route_requires_a_valid_bearer_key() {
+        let Ok(database_url) = std::env::var("TEST_DATABASE_URL") else {
+            return;
+        };
+        let pool = PgPool::connect(&database_url)
+            .await
+            .expect("connect database");
+        let receipt = create_integration(
+            &pool,
+            CreateIntegration {
+                name: "HTTP test integration".to_owned(),
+                scopes: vec![IntegrationScope::IdentityRead],
+                expires_at: None,
+            },
+        )
+        .await
+        .expect("create integration API key");
+        let app = router(pool.clone());
+
+        let unauthorized = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/integration")
+                    .body(Body::empty())
+                    .expect("build unauthenticated request"),
+            )
+            .await
+            .expect("execute unauthenticated request");
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+
+        let authenticated = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/integration")
+                    .header(AUTHORIZATION, format!("Bearer {}", receipt.token))
+                    .body(Body::empty())
+                    .expect("build authenticated request"),
+            )
+            .await
+            .expect("execute authenticated request");
+        assert_eq!(authenticated.status(), StatusCode::OK);
+
+        pool.close().await;
     }
 }
