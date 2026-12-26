@@ -373,14 +373,12 @@ mod tests {
         );
         let pool_a = pool.clone();
         let request_a = concurrent_request.clone();
-        let first_attempt = tokio::spawn(async move {
-            apply_wallet_transaction(&pool_a, request_a).await
-        });
+        let first_attempt =
+            tokio::spawn(async move { apply_wallet_transaction(&pool_a, request_a).await });
         let pool_b = pool.clone();
         let request_b = concurrent_request;
-        let second_attempt = tokio::spawn(async move {
-            apply_wallet_transaction(&pool_b, request_b).await
-        });
+        let second_attempt =
+            tokio::spawn(async move { apply_wallet_transaction(&pool_b, request_b).await });
 
         let first_attempt = first_attempt
             .await
