@@ -305,12 +305,11 @@ pub async fn grant_reward(
         return Err(RewardError::IdempotencyConflict);
     }
 
-    let reconciliation_healthy: bool = sqlx::query_scalar(
-        "SELECT healthy FROM mpt_reconciliation_state WHERE id = 1 FOR SHARE",
-    )
-    .fetch_optional(&mut *tx)
-    .await?
-    .unwrap_or(false);
+    let reconciliation_healthy: bool =
+        sqlx::query_scalar("SELECT healthy FROM mpt_reconciliation_state WHERE id = 1 FOR SHARE")
+            .fetch_optional(&mut *tx)
+            .await?
+            .unwrap_or(false);
     if !reconciliation_healthy {
         return Err(RewardError::ReconciliationRequired);
     }
