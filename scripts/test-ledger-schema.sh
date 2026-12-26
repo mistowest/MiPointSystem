@@ -93,6 +93,9 @@ VALUES
 UPDATE reward_mpt_allocations
    SET remaining_amount = 60, consumed_amount = 40
  WHERE id = '$reward_allocation_id';
+UPDATE wallet_balances
+   SET balance = 40
+ WHERE wallet_id = '$wallet_id' AND bucket = 'earned';
 INSERT INTO reward_mpt_allocation_movements
     (allocation_id, ledger_transaction_id, movement_type, amount)
 VALUES
