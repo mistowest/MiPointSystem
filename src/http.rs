@@ -272,9 +272,7 @@ async fn wallet_history(
         _ => return Err(api_error(StatusCode::BAD_REQUEST, "invalid_cursor")),
     };
 
-    let wallet = match
-        get_wallet_by_identity(&state.db, platform, &query.external_user_id).await
-    {
+    let wallet = match get_wallet_by_identity(&state.db, platform, &query.external_user_id).await {
         Ok(wallet) => wallet,
         Err(WalletQueryError::InvalidExternalUserId) => {
             return Err(api_error(StatusCode::BAD_REQUEST, "invalid_external_user_id"));
