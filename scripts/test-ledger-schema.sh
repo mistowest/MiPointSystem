@@ -12,6 +12,7 @@ psql_cmd=(psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1)
 "${psql_cmd[@]}" -f "$root/migrations/0004_funded_earned_credit_guard.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0005_mpt_reconciliation.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0006_integration_authentication.sql"
+"${psql_cmd[@]}" -f "$root/migrations/0007_integration_platform_binding.sql"
 
 user_id="00000000-0000-4000-8000-000000000001"
 wallet_id="00000000-0000-4000-8000-000000000002"
