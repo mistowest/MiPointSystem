@@ -88,23 +88,24 @@ pub async fn reconcile_mpt_ledger(
     .fetch_one(&mut *tx)
     .await?;
 
-    let treasury_balance: Option<i64> = sqlx::query_scalar(
-        "SELECT (-COALESCE(sum(lp.amount::numeric), 0))::bigint
-           FROM ledger_accounts AS la
-           LEFT JOIN ledger_postings AS lp ON lp.account_id = la.id
-          WHERE la.code = 'SYS_REWARD_TREASURY'
-          GROUP BY la.id",
-    )
-    .fetch_optional(&mut *tx)
-    .await?;
+    let (treasury_balance, allocation_remaining_total): (Option<i64>, i64) =
+        sqlx::query_as(
+            "SELECT
+                (
+                    SELECT (-COALESCE(sum(lp.amount::numeric), 0))::bigint
+                      FROM ledger_accounts AS la
+                      LEFT JOIN ledger_postings AS lp ON lp.account_id = la.id
+                     WHERE la.code = 'SYS_REWARD_TREASURY'
+                     GROUP BY la.id
+                ),
+                (
+                    SELECT COALESCE(sum(remaining_amount::numeric), 0)::bigint
+                      FROM reward_mpt_allocations
+                )",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
     let treasury_ledger_balance = treasury_balance.unwrap_or(0);
-
-    let allocation_remaining_total: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(sum(remaining_amount::numeric), 0)::bigint
-           FROM reward_mpt_allocations",
-    )
-    .fetch_one(&mut *tx)
-    .await?;
 
     let treasury_matches = treasury_balance.is_some()
         && treasury_ledger_balance == allocation_remaining_total;
