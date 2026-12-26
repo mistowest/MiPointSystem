@@ -196,10 +196,11 @@ pub async fn reserve_wallet_purchase(
     for (bucket, account_id, amount) in allocation {
         sqlx::query(
             "INSERT INTO wallet_purchase_reservation_buckets
-                (reservation_id, bucket, account_id, amount)
-             VALUES ($1, $2, $3, $4)",
+                (reservation_id, wallet_id, bucket, account_id, amount)
+             VALUES ($1, $2, $3, $4, $5)",
         )
         .bind(reservation_id)
+        .bind(request.wallet_id)
         .bind(bucket)
         .bind(account_id)
         .bind(amount)
