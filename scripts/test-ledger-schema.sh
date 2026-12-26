@@ -11,6 +11,7 @@ psql_cmd=(psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1)
 "${psql_cmd[@]}" -f "$root/migrations/0003_reward_mpt_allocations.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0004_funded_earned_credit_guard.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0005_mpt_reconciliation.sql"
+"${psql_cmd[@]}" -f "$root/migrations/0006_integration_authentication.sql"
 
 user_id="00000000-0000-4000-8000-000000000001"
 wallet_id="00000000-0000-4000-8000-000000000002"
@@ -119,6 +120,10 @@ BEGIN
     END IF;
     IF (SELECT healthy FROM mpt_reconciliation_state WHERE id = 1) THEN
         RAISE EXCEPTION 'new MPT reconciliation state must fail closed';
+    END IF;
+    IF to_regclass('integration_clients') IS NULL
+       OR to_regclass('integration_api_keys') IS NULL THEN
+        RAISE EXCEPTION 'integration authentication schema was not installed';
     END IF;
 END;
 \$\$;
