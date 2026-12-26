@@ -592,10 +592,9 @@ mod tests {
             .expect("reserve purchase balance");
         assert_eq!(reservation.status, "pending");
         assert_eq!(reservation.purchased_reserved, 80);
-        assert_eq!(
-            reservation.expires_at - Utc::now(),
-            Duration::seconds(120)
-        );
+        let ttl = reservation.expires_at - Utc::now();
+        assert!(ttl <= Duration::seconds(120));
+        assert!(ttl > Duration::seconds(119));
 
         let replay = reserve_wallet_purchase(&pool, request.clone())
             .await
