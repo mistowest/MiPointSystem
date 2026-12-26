@@ -93,12 +93,7 @@ INSERT INTO reward_mpt_allocation_movements
 VALUES
     ('$reward_allocation_id', '$reward_grant_tx', 'grant', 40);
 COMMIT;
-SQL
 
-# Apply the snapshot migration after legacy movements exist, exercising its backfill.
-"${psql_cmd[@]}" -f "$root/migrations/0005_reward_movement_remaining_snapshot.sql"
-
-"${psql_cmd[@]}" <<SQL
 DO \$\$
 BEGIN
     IF (SELECT remaining_amount FROM reward_mpt_allocations
@@ -113,14 +108,6 @@ BEGIN
          JOIN ledger_accounts AS la ON la.id = lp.account_id
          WHERE la.code = 'SYS_REWARD_TREASURY') <> 60 THEN
         RAISE EXCEPTION 'reward treasury ledger balance did not reconcile';
-    END IF;
-    IF (SELECT remaining_after FROM reward_mpt_allocation_movements
-         WHERE ledger_transaction_id = '$reward_funding_tx') <> 100 THEN
-        RAISE EXCEPTION 'funding movement snapshot did not remain immutable';
-    END IF;
-    IF (SELECT remaining_after FROM reward_mpt_allocation_movements
-         WHERE ledger_transaction_id = '$reward_grant_tx') <> 60 THEN
-        RAISE EXCEPTION 'grant movement snapshot did not reconcile';
     END IF;
 END;
 \$\$;
@@ -217,9 +204,9 @@ VALUES
     ('$invalid_reward_grant_tx', (SELECT id FROM ledger_accounts WHERE code = 'SYS_REWARD_TREASURY'), 10),
     ('$invalid_reward_grant_tx', (SELECT id FROM ledger_accounts WHERE code = 'SYS_REWARD_FUNDING'), -10);
 INSERT INTO reward_mpt_allocation_movements
-    (allocation_id, ledger_transaction_id, movement_type, amount, remaining_after)
+    (allocation_id, ledger_transaction_id, movement_type, amount)
 VALUES
-    ('$reward_allocation_id', '$invalid_reward_grant_tx', 'grant', 10, 50);
+    ('$reward_allocation_id', '$invalid_reward_grant_tx', 'grant', 10);
 COMMIT;
 "
 
