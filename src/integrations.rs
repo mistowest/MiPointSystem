@@ -100,7 +100,7 @@ pub async fn create_integration(
         return Err(IntegrationAuthError::InvalidName);
     }
     validate_scopes(&request.scopes)?;
-    validate_expiry(request.expires_at.clone())?;
+    validate_expiry(request.expires_at)?;
 
     let mut tx = pool.begin().await?;
     let integration_id: Uuid = sqlx::query_scalar(
@@ -127,7 +127,7 @@ pub async fn issue_integration_api_key(
     expires_at: Option<DateTime<Utc>>,
 ) -> Result<IntegrationApiKeyReceipt, IntegrationAuthError> {
     validate_scopes(&scopes)?;
-    validate_expiry(expires_at.clone())?;
+    validate_expiry(expires_at)?;
 
     let mut tx = pool.begin().await?;
     let active: bool = sqlx::query_scalar(
