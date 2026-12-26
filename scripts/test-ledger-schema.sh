@@ -110,6 +110,9 @@ BEGIN
          WHERE la.code = 'SYS_REWARD_TREASURY') <> 60 THEN
         RAISE EXCEPTION 'reward treasury ledger balance did not reconcile';
     END IF;
+    IF (SELECT healthy FROM mpt_reconciliation_state WHERE id = 1) THEN
+        RAISE EXCEPTION 'new MPT reconciliation state must fail closed';
+    END IF;
 END;
 \$\$;
 SQL
