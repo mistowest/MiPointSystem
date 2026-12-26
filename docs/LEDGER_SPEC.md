@@ -56,7 +56,7 @@ These are MPT-denominated operational accounts, not a substitute for BRL bookkee
 
 ## 5. Funded Rewards allocations
 
-The Core stores finite integer-MPT allocations in `reward_mpt_allocations`. Each allocation identifies its funding origin (`sales_share` or `extraordinary`), a unique source reference, its original authorized amount, remaining amount, consumed amount, and scoped idempotency key.
+The Core stores finite integer-MPT allocations in `reward_mpt_allocations`. Each allocation identifies its funding origin (`sales_share` or `extraordinary`), a unique source reference, its original authorized amount, remaining amount, consumed amount, and scoped idempotency key. The Rust Rewards service creates sales-share allocations and consumes them through atomic, idempotent operations. Extraordinary funding is rejected until an administrative authorization workflow exists.
 
 The database enforces:
 
@@ -88,7 +88,7 @@ A funded allocation is not itself a BRL balance. Rewards Treasury remains respon
 
 After the grant, the allocation has 60 MPT remaining and 40 MPT consumed. The treasury liability balance is reduced by 40 MPT.
 
-The legacy `SYS_REWARD_EXPENSE` account is not a source of new funded reward credits. The database guard in migration `0004_funded_earned_credit_guard.sql` rejects any new credit to an earned wallet liability unless the same balanced transaction debits `SYS_REWARD_TREASURY` for the exact amount and has exactly one matching immutable `grant` movement in `reward_mpt_allocation_movements`. This prevents generic wallet-credit paths and direct treasury postings from bypassing funded allocations at the ledger boundary.
+The legacy `SYS_REWARD_EXPENSE` account is not a source of new funded reward credits. The generic wallet transaction service rejects credits to the `earned` bucket; earned credits must go through the funded Rewards grant operation, which locks the allocation and wallet, checks available capacity, writes the ledger postings and movement record, updates both projections, and commits them together. The database guard in migration `0004_funded_earned_credit_guard.sql` rejects any new credit to an earned wallet liability unless the same balanced transaction debits `SYS_REWARD_TREASURY` for the exact amount and has exactly one matching immutable `grant` movement in `reward_mpt_allocation_movements`. This prevents generic wallet-credit paths and direct treasury postings from bypassing funded allocations at the ledger boundary.
 
 ## 6. Idempotency
 
