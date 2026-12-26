@@ -1,6 +1,7 @@
 mod config;
 mod db;
 mod http;
+pub mod identity;
 
 use std::net::SocketAddr;
 
