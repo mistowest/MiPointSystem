@@ -25,6 +25,7 @@ unfunded_earned_tx="00000000-0000-4000-8000-000000000023"
 untracked_treasury_grant_tx="00000000-0000-4000-8000-000000000024"
 reward_allocation_id="00000000-0000-4000-8000-000000000030"
 earned_account_id="00000000-0000-4000-8000-000000000031"
+promotional_account_id="00000000-0000-4000-8000-000000000032"
 
 "${psql_cmd[@]}" <<SQL
 INSERT INTO users (id) VALUES ('$user_id');
@@ -34,7 +35,9 @@ VALUES
     ('$account_id', 'TEST_WALLET_PURCHASED', 'Test purchased wallet liability',
      'liability', '$wallet_id', 'purchased'),
     ('$earned_account_id', 'TEST_WALLET_EARNED', 'Test earned wallet liability',
-     'liability', '$wallet_id', 'earned');
+     'liability', '$wallet_id', 'earned'),
+    ('$promotional_account_id', 'TEST_WALLET_PROMOTIONAL', 'Test promotional wallet liability',
+     'liability', '$wallet_id', 'promotional');
 
 BEGIN;
 
@@ -50,7 +53,8 @@ VALUES
 INSERT INTO wallet_balances (wallet_id, bucket, account_id, balance)
 VALUES
     ('$wallet_id', 'purchased', '$account_id', 100),
-    ('$wallet_id', 'earned', '$earned_account_id', 0);
+    ('$wallet_id', 'earned', '$earned_account_id', 0),
+    ('$wallet_id', 'promotional', '$promotional_account_id', 0);
 COMMIT;
 
 -- Fund a 100 MPT allocation and consume 40 MPT through a reward grant.
