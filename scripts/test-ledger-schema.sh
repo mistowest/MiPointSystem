@@ -45,15 +45,6 @@ VALUES (
     digest(convert_to('schema-test-token', 'UTF8'), 'sha256'),
     ARRAY['identity:read']::text[]
 );
-INSERT INTO wallet_purchase_reservations
-    (id, wallet_id, integration_id, idempotency_scope, idempotency_key,
-     request_hash, amount, description, expires_at)
-VALUES
-    ('$reservation_id', '$wallet_id', '$integration_client_id',
-     'integration:schema-test', 'reservation-schema-test',
-     digest(convert_to('reservation-schema-test', 'UTF8'), 'sha256'),
-     5, 'Schema test purchase reservation', now() + interval '2 minutes');
-
 INSERT INTO ledger_accounts (id, code, name, account_type, owner_wallet_id, bucket)
 VALUES
     ('$account_id', 'TEST_WALLET_PURCHASED', 'Test purchased wallet liability',
@@ -79,11 +70,18 @@ VALUES
     ('$wallet_id', 'purchased', '$account_id', 100),
     ('$wallet_id', 'earned', '$earned_account_id', 0),
     ('$wallet_id', 'promotional', '$promotional_account_id', 0);
-COMMIT;
-
+INSERT INTO wallet_purchase_reservations
+    (id, wallet_id, integration_id, idempotency_scope, idempotency_key,
+     request_hash, amount, description, expires_at)
+VALUES
+    ('$reservation_id', '$wallet_id', '$integration_client_id',
+     'integration:schema-test', 'reservation-schema-test',
+     digest(convert_to('reservation-schema-test', 'UTF8'), 'sha256'),
+     5, 'Schema test purchase reservation', now() + interval '2 minutes');
 INSERT INTO wallet_purchase_reservation_buckets
     (reservation_id, wallet_id, bucket, account_id, amount)
 VALUES ('$reservation_id', '$wallet_id', 'purchased', '$account_id', 5);
+COMMIT;
 
 -- Fund a 100 MPT allocation and consume 40 MPT through a reward grant.
 BEGIN;
