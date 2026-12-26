@@ -88,34 +88,66 @@ EXECUTE FUNCTION ledger_reject_mutation();
 CREATE FUNCTION reward_assert_movement_ledger()
 RETURNS trigger
 LANGUAGE plpgsql
-AS $$
+AS $
 DECLARE
+    posting_count BIGINT;
+    treasury_count BIGINT;
+    counter_count BIGINT;
     treasury_delta NUMERIC;
+    counter_delta NUMERIC;
 BEGIN
-    SELECT COALESCE(
-        sum(
+    SELECT
+        count(*),
+        count(*) FILTER (WHERE la.code = 'SYS_REWARD_TREASURY'),
+        count(*) FILTER (
+            WHERE (
+                NEW.movement_type = 'funding'
+                AND la.code = 'SYS_REWARD_FUNDING'
+            ) OR (
+                NEW.movement_type = 'grant'
+                AND la.account_type = 'liability'
+                AND la.owner_wallet_id IS NOT NULL
+                AND la.bucket = 'earned'
+            )
+        ),
+        COALESCE(sum(
             CASE
                 WHEN NEW.movement_type = 'funding' THEN -lp.amount::numeric
                 ELSE lp.amount::numeric
             END
-        ) FILTER (WHERE la.code = 'SYS_REWARD_TREASURY'),
-        0
-    )
-      INTO treasury_delta
+        ) FILTER (WHERE la.code = 'SYS_REWARD_TREASURY'), 0),
+        COALESCE(sum(lp.amount::numeric) FILTER (
+            WHERE (
+                NEW.movement_type = 'funding'
+                AND la.code = 'SYS_REWARD_FUNDING'
+            ) OR (
+                NEW.movement_type = 'grant'
+                AND la.account_type = 'liability'
+                AND la.owner_wallet_id IS NOT NULL
+                AND la.bucket = 'earned'
+            )
+        ), 0)
+      INTO posting_count, treasury_count, counter_count,
+           treasury_delta, counter_delta
       FROM ledger_postings AS lp
       JOIN ledger_accounts AS la ON la.id = lp.account_id
      WHERE lp.transaction_id = NEW.ledger_transaction_id;
 
-    IF treasury_delta <> NEW.amount::numeric THEN
+    IF posting_count <> 2 OR treasury_count <> 1 OR counter_count <> 1
+       OR treasury_delta <> NEW.amount::numeric
+       OR (
+           (NEW.movement_type = 'funding' AND counter_delta <> NEW.amount::numeric)
+           OR (NEW.movement_type = 'grant' AND counter_delta <> -NEW.amount::numeric)
+       ) THEN
         RAISE EXCEPTION
-            'reward movement % does not match treasury ledger delta: expected %, got %',
-            NEW.id, NEW.amount, treasury_delta
+            'reward movement % does not match its required two-account ledger transaction',
+            NEW.id
             USING ERRCODE = '23514';
     END IF;
 
     RETURN NULL;
 END;
-$$;
+$;
 
 CREATE CONSTRAINT TRIGGER reward_movement_must_match_ledger
 AFTER INSERT ON reward_mpt_allocation_movements
