@@ -180,7 +180,14 @@ pub async fn apply_wallet_transaction(
             .await?
             .ok_or(WalletTransactionError::LedgerAccountNotFound)?;
 
-    let signed_amount = match request.direction {
+    // Ledger convention: positive = debit, negative = credit. Wallet
+    // liabilities increase with credits (negative postings), while the
+    // user-facing projection stores the positive available MPT balance.
+    let wallet_posting_amount = match request.direction {
+        WalletTransactionDirection::Credit => -request.amount,
+        WalletTransactionDirection::Debit => request.amount,
+    };
+    let projection_delta = match request.direction {
         WalletTransactionDirection::Credit => request.amount,
         WalletTransactionDirection::Debit => -request.amount,
     };
@@ -205,9 +212,9 @@ pub async fn apply_wallet_transaction(
     )
     .bind(transaction_id)
     .bind(wallet_account_id)
-    .bind(signed_amount)
+    .bind(wallet_posting_amount)
     .bind(system_account_id)
-    .bind(-signed_amount)
+    .bind(-wallet_posting_amount)
     .execute(&mut *tx)
     .await?;
 
@@ -219,7 +226,7 @@ pub async fn apply_wallet_transaction(
     )
     .bind(request.wallet_id)
     .bind(request.bucket.as_str())
-    .bind(signed_amount)
+    .bind(projection_delta)
     .execute(&mut *tx)
     .await?;
 
@@ -404,7 +411,7 @@ mod tests {
         .expect("read purchased projection");
 
         let ledger_balance: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(sum(amount), 0)::bigint
+            "SELECT -COALESCE(sum(amount), 0)::bigint
                FROM ledger_postings
               WHERE account_id = $1",
         )
