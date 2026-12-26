@@ -49,6 +49,57 @@ CREATE TABLE wallet_purchase_reservation_buckets (
 CREATE INDEX idx_wallet_purchase_reservation_buckets_account
     ON wallet_purchase_reservation_buckets(account_id);
 
+CREATE FUNCTION wallet_purchase_reservation_assert_funded()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $
+DECLARE
+    target_reservation_id UUID;
+    expected_amount BIGINT;
+    allocated_amount NUMERIC;
+BEGIN
+    IF TG_TABLE_NAME = 'wallet_purchase_reservations' THEN
+        target_reservation_id := NEW.id;
+    ELSE
+        target_reservation_id := NEW.reservation_id;
+    END IF;
+
+    SELECT amount INTO expected_amount
+      FROM wallet_purchase_reservations
+     WHERE id = target_reservation_id;
+
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+
+    SELECT COALESCE(sum(amount::numeric), 0)
+      INTO allocated_amount
+      FROM wallet_purchase_reservation_buckets
+     WHERE reservation_id = target_reservation_id;
+
+    IF allocated_amount <> expected_amount::numeric THEN
+        RAISE EXCEPTION
+            'purchase reservation % allocations do not equal reserved amount',
+            target_reservation_id
+            USING ERRCODE = '23514';
+    END IF;
+
+    RETURN NULL;
+END;
+$;
+
+CREATE CONSTRAINT TRIGGER wallet_purchase_reservation_amount_funded
+AFTER INSERT ON wallet_purchase_reservations
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW
+EXECUTE FUNCTION wallet_purchase_reservation_assert_funded();
+
+CREATE CONSTRAINT TRIGGER wallet_purchase_reservation_allocations_funded
+AFTER INSERT ON wallet_purchase_reservation_buckets
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW
+EXECUTE FUNCTION wallet_purchase_reservation_assert_funded();
+
 CREATE FUNCTION wallet_purchase_reservation_protect()
 RETURNS trigger
 LANGUAGE plpgsql
