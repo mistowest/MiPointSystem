@@ -41,6 +41,9 @@ pub async fn get_wallet_by_identity(
     platform: &str,
     external_user_id: &str,
 ) -> Result<WalletReference, WalletQueryError> {
+    // Keep lookup semantics identical to identity provisioning: trim and lowercase.
+    let normalized_platform = platform.trim().to_ascii_lowercase();
+
     let wallet = sqlx::query_as::<_, (Uuid, Uuid, String)>(
         "SELECT u.id, w.id, w.status
            FROM platform_identities AS i
@@ -52,7 +55,7 @@ pub async fn get_wallet_by_identity(
             AND i.verified_at IS NOT NULL
             AND u.status = 'active'",
     )
-    .bind(platform)
+    .bind(&normalized_platform)
     .bind(external_user_id)
     .fetch_optional(pool)
     .await?
@@ -150,9 +153,10 @@ mod tests {
                 .await
                 .expect("provision test wallet");
 
-        let reference = get_wallet_by_identity(&pool, &platform, &external_id)
+        let non_canonical_platform = format!(" {} ", platform.to_ascii_uppercase());
+        let reference = get_wallet_by_identity(&pool, &non_canonical_platform, &external_id)
             .await
-            .expect("resolve active verified identity");
+            .expect("resolve identity using normalized platform");
         assert_eq!(reference.user_id, provisioned.user_id);
         assert_eq!(reference.wallet_id, provisioned.wallet_id);
         assert_eq!(reference.wallet_status, "active");
