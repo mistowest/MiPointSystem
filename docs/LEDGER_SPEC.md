@@ -156,6 +156,14 @@ A later phase may add canonical transaction digests, Merkle roots, and signed pe
 
 Post-quantum signatures such as ML-DSA-65 may be evaluated for checkpoint signatures after reviewing maintained, audited implementations. This is not required for the initial ledger invariants.
 
-## 12. Acceptance tests
+## 12. Integration authentication
+
+Platform clients authenticate with bearer API keys issued to an integration identity. The raw token is returned once at issuance; PostgreSQL stores only its SHA-256 digest. Keys carry a fixed, validated scope set and may have an expiry. Revocation is permanent and takes effect on the next authentication attempt. Key identity, hash, scopes and expiry are immutable; key and integration records cannot be deleted.
+
+The versioned API middleware rejects missing, malformed, expired, revoked, or suspended-client credentials before entering protected routes. Database failures return service-unavailable rather than being treated as invalid credentials. The authenticated integration identity and scopes are attached to the request context; route handlers must explicitly require the scope appropriate to each operation. The initial `GET /v1/integration` endpoint returns only the authenticated caller's integration identity and granted scopes.
+
+API-key issuance and revocation remain internal administrative operations. No public endpoint can create keys, mutate wallets, fund Rewards, grant MPT, or trigger payments until a separate administrative authorization flow and route-specific scope checks are implemented.
+
+## 13. Acceptance tests
 
 The PostgreSQL integration harness in `scripts/test-ledger-schema.sh` verifies ledger invariants, funded treasury allocations, partial grant consumption, allocation reconciliation, immutability, and rejection of unfunded earned credits. Application-level tests must additionally cover concurrent grants, idempotency races, request-hash conflicts, projection reconciliation, wallet freezing, payment webhook replay, and complete rollback after injected failures.
