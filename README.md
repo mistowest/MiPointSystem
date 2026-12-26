@@ -13,11 +13,14 @@ MiPointSystem is the source of truth for identities, wallets, accounting, paymen
 - Liveness endpoint: `GET /health`.
 - Readiness endpoint with database check: `GET /ready`.
 - Initial schema for users, linked platform identities, wallets and double-entry ledger primitives.
+- Ledger hardening migration: balanced transactions, append-only history, scoped idempotency and wallet projections linked to provenance accounts.
+- PostgreSQL integration harness for core ledger invariants.
+- Non-root Docker runtime with an HTTP readiness healthcheck.
 - Docker image and Compose deployment baseline.
 
 No balance mutation, payment, reward or store endpoint is exposed yet.
 
-## Technology
+## Ledger design\n\nThe current ledger model and its pending economic decisions are documented in [docs/LEDGER_SPEC.md](docs/LEDGER_SPEC.md). The database migration enforces structural invariants; application-level posting, idempotency conflict handling, concurrency control and reconciliation are still to be implemented before financial operations can be enabled.\n\nRun the schema invariant tests against an empty PostgreSQL 17 database:\n\n```bash\nTEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/mipoint_test \\\n  bash scripts/test-ledger-schema.sh\n```\n\nThe test harness applies the migrations to the supplied database, so use a disposable database.\n\n## Technology
 
 - Rust 2024 edition
 - Axum + Tokio
