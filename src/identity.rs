@@ -210,4 +210,162 @@ mod tests {
             Err(IdentityError::InvalidExternalUserId)
         ));
     }
+
+    #[tokio::test]
+    async fn identity_and_wallet_provisioning_are_atomic_and_unique() {
+        let Ok(database_url) = std::env::var("TEST_DATABASE_URL") else {
+            return;
+        };
+
+        let pool = PgPool::connect(&database_url)
+            .await
+            .expect("connect to integration database");
+        // CI applies the SQL migrations with scripts/test-ledger-schema.sh
+        // before running this test. Keep this test on that same migrated DB.
+        sqlx::query("SELECT 1 FROM wallet_balances LIMIT 0")
+            .execute(&pool)
+            .await
+            .expect("integration database must be migrated");
+
+        let suffix = Uuid::new_v4().simple().to_string();
+        let platform = format!("test-{}", &suffix[..12]);
+        let external_id = format!("user-{}", &suffix);
+
+        let account = register_verified_identity(&pool, &platform, &external_id)
+            .await
+            .expect("register verified identity");
+
+        let identity_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM platform_identities
+             WHERE user_id = $1 AND platform = $2 AND external_user_id = $3
+               AND status = 'active' AND verified_at IS NOT NULL",
+        )
+        .bind(account.user_id)
+        .bind(&platform)
+        .bind(&external_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(identity_count, 1);
+
+        let wallet_count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM wallets WHERE user_id = $1")
+                .bind(account.user_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(wallet_count, 1);
+
+        let buckets: Vec<String> = sqlx::query_scalar(
+            "SELECT bucket FROM wallet_balances WHERE wallet_id = $1 ORDER BY bucket",
+        )
+        .bind(account.wallet_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(buckets, vec!["earned", "promotional", "purchased"]);
+
+        let nonzero_balances: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM wallet_balances
+             WHERE wallet_id = $1 AND balance <> 0",
+        )
+        .bind(account.wallet_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(nonzero_balances, 0);
+
+        link_verified_identity(&pool, account.user_id, "telegram", &format!("tg-{suffix}"))
+            .await
+            .expect("link a second platform identity");
+
+        let duplicate =
+            link_verified_identity(&pool, account.user_id, "telegram", &format!("tg-{suffix}"))
+                .await;
+        assert!(matches!(
+            duplicate,
+            Err(IdentityError::IdentityAlreadyLinked)
+        ));
+
+        let suspended_user = Uuid::new_v4();
+        sqlx::query("INSERT INTO users (id, status) VALUES ($1, 'suspended')")
+            .bind(suspended_user)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let suspended_link = link_verified_identity(
+            &pool,
+            suspended_user,
+            "discord",
+            &format!("suspended-{suffix}"),
+        )
+        .await;
+        assert!(matches!(
+            suspended_link,
+            Err(IdentityError::UserUnavailable)
+        ));
+
+        // Force a failure during the final provisioning step and prove the
+        // user, wallet, identity, and earlier bucket inserts all roll back.
+        sqlx::query(
+            "CREATE FUNCTION test_reject_promotional_balance() RETURNS trigger
+             LANGUAGE plpgsql AS $function$
+             BEGIN
+                 IF NEW.bucket = 'promotional' THEN
+                     RAISE EXCEPTION 'injected provisioning failure';
+                 END IF;
+                 RETURN NEW;
+             END;
+             $function$",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER test_reject_promotional_balance
+             BEFORE INSERT ON wallet_balances
+             FOR EACH ROW EXECUTE FUNCTION test_reject_promotional_balance()",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let users_before: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let failed = register_verified_identity(
+            &pool,
+            &format!("fail-{}", &suffix[..10]),
+            &format!("rollback-{suffix}"),
+        )
+        .await;
+        assert!(matches!(failed, Err(IdentityError::Database(_))));
+
+        let users_after: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(users_after, users_before);
+
+        let rolled_back_identity_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM platform_identities WHERE external_user_id = $1",
+        )
+        .bind(format!("rollback-{suffix}"))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(rolled_back_identity_count, 0);
+
+        sqlx::query("DROP TRIGGER test_reject_promotional_balance ON wallet_balances")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DROP FUNCTION test_reject_promotional_balance()")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        pool.close().await;
+    }
 }
