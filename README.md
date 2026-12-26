@@ -61,6 +61,7 @@ The service applies pending SQLx migrations on startup.
 - `GET http://localhost:3000/ready`
 - `GET http://localhost:3000/v1/integration` (Bearer token required)
 - `GET http://localhost:3000/v1/wallet?external_user_id=<platform-user-id>` (`wallet:read` scope required)
+- `GET http://localhost:3000/v1/wallet/history?external_user_id=<platform-user-id>&limit=20` (`wallet:read` scope required)
 
 ## Run with Docker Compose
 
