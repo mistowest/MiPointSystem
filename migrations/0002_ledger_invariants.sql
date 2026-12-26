@@ -89,6 +89,7 @@ ALTER TABLE ledger_transactions
         );
 
 ALTER TABLE ledger_transactions
+    ALTER COLUMN idempotency_scope DROP DEFAULT,
     DROP CONSTRAINT ledger_transactions_idempotency_key_key;
 
 CREATE UNIQUE INDEX uq_ledger_transactions_scope_key
