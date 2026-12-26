@@ -8,20 +8,17 @@ use axum::{
     routing::get,
 };
 use chrono::{DateTime, Utc};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
-use crate::history::{
-    TransactionCursor, WalletHistoryError, get_wallet_transaction_history,
-};
+use crate::history::{TransactionCursor, WalletHistoryError, get_wallet_transaction_history};
 use crate::integrations::{
     AuthenticatedIntegration, IntegrationAuthError, IntegrationScope, authenticate_integration,
 };
-use crate::wallet::{
-    WalletQueryError, get_wallet_balance_by_identity, get_wallet_by_identity,
-};
+use crate::wallet::{WalletQueryError, get_wallet_balance_by_identity, get_wallet_by_identity};
 
 #[derive(Clone)]
 struct AppState {
@@ -260,7 +257,10 @@ async fn wallet_history(
         .as_deref()
         .is_some_and(|value| value.trim().is_empty() || value.len() > 64)
     {
-        return Err(api_error(StatusCode::BAD_REQUEST, "invalid_transaction_type"));
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_transaction_type",
+        ));
     }
 
     let before = match (query.before_created_at, query.before_transaction_id) {
@@ -275,14 +275,20 @@ async fn wallet_history(
     let wallet = match get_wallet_by_identity(&state.db, platform, &query.external_user_id).await {
         Ok(wallet) => wallet,
         Err(WalletQueryError::InvalidExternalUserId) => {
-            return Err(api_error(StatusCode::BAD_REQUEST, "invalid_external_user_id"));
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_external_user_id",
+            ));
         }
         Err(WalletQueryError::WalletNotFound) => {
             return Err(api_error(StatusCode::NOT_FOUND, "wallet_not_found"));
         }
         Err(error) => {
             tracing::error!(%error, "wallet history identity lookup failed");
-            return Err(api_error(StatusCode::SERVICE_UNAVAILABLE, "wallet_unavailable"));
+            return Err(api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "wallet_unavailable",
+            ));
         }
     };
 
@@ -306,7 +312,10 @@ async fn wallet_history(
         }
         Err(error) => {
             tracing::error!(%error, "wallet transaction history query failed");
-            return Err(api_error(StatusCode::SERVICE_UNAVAILABLE, "history_unavailable"));
+            return Err(api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "history_unavailable",
+            ));
         }
     };
 
@@ -322,10 +331,12 @@ async fn wallet_history(
                 amount: item.amount.to_string(),
             })
             .collect(),
-        next_cursor: history.next_cursor.map(|cursor| WalletHistoryCursorResponse {
-            created_at: cursor.created_at,
-            transaction_id: cursor.transaction_id,
-        }),
+        next_cursor: history
+            .next_cursor
+            .map(|cursor| WalletHistoryCursorResponse {
+                created_at: cursor.created_at,
+                transaction_id: cursor.transaction_id,
+            }),
     }))
 }
 
@@ -431,7 +442,9 @@ mod tests {
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri(format!("/v1/wallet/history?external_user_id={external_user_id}&limit=10"))
+                    .uri(format!(
+                        "/v1/wallet/history?external_user_id={external_user_id}&limit=10"
+                    ))
                     .header(AUTHORIZATION, format!("Bearer {}", receipt.token))
                     .body(Body::empty())
                     .expect("build wallet history request"),
