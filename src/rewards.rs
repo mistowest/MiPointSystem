@@ -287,7 +287,6 @@ pub async fn grant_reward(
             allocation_id,
             transaction_id,
             amount: movement_amount,
-            remaining_amount: remaining,
             replayed: true,
         });
     }
