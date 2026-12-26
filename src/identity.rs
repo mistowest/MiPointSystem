@@ -39,18 +39,15 @@ pub async fn register_verified_identity(
     validate_external_user_id(external_user_id)?;
 
     let mut tx = pool.begin().await?;
-    let user_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO users DEFAULT VALUES RETURNING id"
-    )
-    .fetch_one(&mut *tx)
-    .await?;
+    let user_id: Uuid = sqlx::query_scalar("INSERT INTO users DEFAULT VALUES RETURNING id")
+        .fetch_one(&mut *tx)
+        .await?;
 
-    let wallet_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO wallets (user_id) VALUES ($1) RETURNING id"
-    )
-    .bind(user_id)
-    .fetch_one(&mut *tx)
-    .await?;
+    let wallet_id: Uuid =
+        sqlx::query_scalar("INSERT INTO wallets (user_id) VALUES ($1) RETURNING id")
+            .bind(user_id)
+            .fetch_one(&mut *tx)
+            .await?;
 
     insert_verified_identity(&mut tx, user_id, &platform, external_user_id).await?;
     provision_wallet_accounts(&mut tx, wallet_id).await?;
@@ -105,9 +102,7 @@ async fn insert_verified_identity(
 
     match result {
         Ok(_) => Ok(()),
-        Err(error) if is_unique_violation(&error) => {
-            Err(IdentityError::IdentityAlreadyLinked)
-        }
+        Err(error) if is_unique_violation(&error) => Err(IdentityError::IdentityAlreadyLinked),
         Err(error) => Err(IdentityError::Database(error)),
     }
 }
@@ -153,9 +148,9 @@ async fn provision_wallet_accounts(
 fn normalize_platform(platform: &str) -> Result<String, IdentityError> {
     let normalized = platform.trim().to_ascii_lowercase();
     let valid = (2..=32).contains(&normalized.len())
-        && normalized
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_".contains(&byte));
+        && normalized.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_".contains(&byte)
+        });
 
     if !valid {
         return Err(IdentityError::InvalidPlatform);
