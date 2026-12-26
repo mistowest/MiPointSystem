@@ -191,6 +191,7 @@ fn api_error(status: StatusCode, error: &'static str) -> (StatusCode, Json<ApiEr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::identity::register_verified_identity;
     use crate::integrations::{CreateIntegration, IntegrationScope, create_integration};
     use tower::ServiceExt;
 
@@ -206,7 +207,8 @@ mod tests {
             &pool,
             CreateIntegration {
                 name: "HTTP test integration".to_owned(),
-                scopes: vec![IntegrationScope::IdentityRead],
+                platform: "http-test".to_owned(),
+                scopes: vec![IntegrationScope::IdentityRead, IntegrationScope::WalletRead],
                 expires_at: None,
             },
         )
@@ -237,6 +239,63 @@ mod tests {
             .await
             .expect("execute authenticated request");
         assert_eq!(authenticated.status(), StatusCode::OK);
+
+        let external_user_id = format!("http-user-{}", Uuid::new_v4());
+        register_verified_identity(&pool, "http-test", &external_user_id)
+            .await
+            .expect("register platform-bound wallet identity");
+        let wallet_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/v1/wallet?external_user_id={external_user_id}"))
+                    .header(AUTHORIZATION, format!("Bearer {}", receipt.token))
+                    .body(Body::empty())
+                    .expect("build wallet request"),
+            )
+            .await
+            .expect("execute wallet request");
+        assert_eq!(wallet_response.status(), StatusCode::OK);
+
+        let no_wallet_scope = create_integration(
+            &pool,
+            CreateIntegration {
+                name: "Read-only identity integration".to_owned(),
+                platform: "http-test".to_owned(),
+                scopes: vec![IntegrationScope::IdentityRead],
+                expires_at: None,
+            },
+        )
+        .await
+        .expect("create integration without wallet scope");
+        let forbidden = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/v1/wallet?external_user_id={external_user_id}"))
+                    .header(AUTHORIZATION, format!("Bearer {}", no_wallet_scope.token))
+                    .body(Body::empty())
+                    .expect("build insufficient-scope request"),
+            )
+            .await
+            .expect("execute insufficient-scope request");
+        assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+
+        let other_platform_user_id = format!("other-user-{}", Uuid::new_v4());
+        register_verified_identity(&pool, "other-platform", &other_platform_user_id)
+            .await
+            .expect("register identity on another platform");
+        let cross_platform = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/v1/wallet?external_user_id={other_platform_user_id}"))
+                    .header(AUTHORIZATION, format!("Bearer {}", receipt.token))
+                    .body(Body::empty())
+                    .expect("build cross-platform request"),
+            )
+            .await
+            .expect("execute cross-platform request");
+        assert_eq!(cross_platform.status(), StatusCode::NOT_FOUND);
 
         pool.close().await;
     }
