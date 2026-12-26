@@ -81,6 +81,8 @@ pub enum IntegrationAuthError {
     IntegrationNotFound,
     #[error("integration API key expiry must be in the future")]
     InvalidExpiry,
+    #[error("integration platform is already assigned and cannot be changed")]
+    PlatformAlreadyAssigned,
     #[error("integration API key does not exist, is expired, or was revoked")]
     InvalidToken,
     #[error("integration API key was not found or was already revoked")]
@@ -153,6 +155,43 @@ pub async fn issue_integration_api_key(
     let receipt = insert_api_key(&mut tx, integration_id, &scopes, expires_at).await?;
     tx.commit().await?;
     Ok(receipt)
+}
+
+/// Assign the platform for a legacy integration that predates platform binding.
+/// The assignment is one-time; repeating the same value is idempotent.
+pub async fn configure_integration_platform(
+    pool: &PgPool,
+    integration_id: Uuid,
+    platform: &str,
+) -> Result<(), IntegrationAuthError> {
+    let platform = normalize_platform(platform)?;
+    let mut tx = pool.begin().await?;
+    let current: Option<String> = sqlx::query_scalar(
+        "SELECT platform FROM integration_clients WHERE id = $1 FOR UPDATE",
+    )
+    .bind(integration_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(IntegrationAuthError::IntegrationNotFound)?;
+
+    match current {
+        Some(current) if current == platform => {
+            tx.commit().await?;
+            Ok(())
+        }
+        Some(_) => Err(IntegrationAuthError::PlatformAlreadyAssigned),
+        None => {
+            sqlx::query(
+                "UPDATE integration_clients SET platform = $2, updated_at = now() WHERE id = $1",
+            )
+            .bind(integration_id)
+            .bind(platform)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(())
+        }
+    }
 }
 
 /// Authenticate a bearer token and update its last-used timestamp.
@@ -340,6 +379,13 @@ mod tests {
         assert_eq!(authenticated.integration_id, receipt.integration_id);
         assert_eq!(authenticated.name, "Test integration");
         assert_eq!(authenticated.platform.as_deref(), Some("test-platform"));
+        configure_integration_platform(&pool, receipt.integration_id, " TEST-PLATFORM ")
+            .await
+            .expect("same platform assignment is idempotent");
+        assert!(matches!(
+            configure_integration_platform(&pool, receipt.integration_id, "other-platform").await,
+            Err(IntegrationAuthError::PlatformAlreadyAssigned)
+        ));
         assert!(authenticated.has_scope(IntegrationScope::WalletRead));
         assert!(!authenticated.has_scope(IntegrationScope::WalletWrite));
         assert!(
