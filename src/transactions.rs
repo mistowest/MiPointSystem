@@ -364,6 +364,70 @@ mod tests {
             Err(WalletTransactionError::InsufficientFunds)
         ));
 
+        // Two concurrent submissions with the same scoped key must commit
+        // exactly one movement and return the same transaction receipt.
+        let concurrent_request = make_request(
+            WalletTransactionDirection::Credit,
+            25,
+            format!("concurrent-credit-{suffix}"),
+        );
+        let pool_a = pool.clone();
+        let request_a = concurrent_request.clone();
+        let first_attempt = tokio::spawn(async move {
+            apply_wallet_transaction(&pool_a, request_a).await
+        });
+        let pool_b = pool.clone();
+        let request_b = concurrent_request;
+        let second_attempt = tokio::spawn(async move {
+            apply_wallet_transaction(&pool_b, request_b).await
+        });
+
+        let first_attempt = first_attempt
+            .await
+            .expect("first concurrent task must not panic")
+            .expect("first concurrent movement");
+        let second_attempt = second_attempt
+            .await
+            .expect("second concurrent task must not panic")
+            .expect("second concurrent movement");
+        assert_ne!(first_attempt.replayed, second_attempt.replayed);
+        assert_eq!(first_attempt.transaction_id, second_attempt.transaction_id);
+
+        // Reconcile the wallet's projection against its authoritative ledger
+        // postings for the exact liability account.
+        let (account_id, projected_balance): (Uuid, i64) = sqlx::query_as(
+            "SELECT account_id, balance
+               FROM wallet_balances
+              WHERE wallet_id = $1 AND bucket = 'purchased'",
+        )
+        .bind(provisioned.wallet_id)
+        .fetch_one(&pool)
+        .await
+        .expect("read purchased projection");
+
+        let ledger_balance: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(sum(amount), 0)::bigint
+               FROM ledger_postings
+              WHERE account_id = $1",
+        )
+        .bind(account_id)
+        .fetch_one(&pool)
+        .await
+        .expect("sum purchased ledger postings");
+        assert_eq!(ledger_balance, projected_balance);
+        assert_eq!(projected_balance, 85);
+
+        let concurrent_transaction_postings: (i64, i64) = sqlx::query_as(
+            "SELECT count(*)::bigint, COALESCE(sum(amount), 0)::bigint
+               FROM ledger_postings
+              WHERE transaction_id = $1",
+        )
+        .bind(first_attempt.transaction_id)
+        .fetch_one(&pool)
+        .await
+        .expect("inspect concurrent ledger transaction");
+        assert_eq!(concurrent_transaction_postings, (2, 0));
+
         sqlx::query("UPDATE users SET status = 'suspended' WHERE id = $1")
             .bind(provisioned.user_id)
             .execute(&pool)
@@ -388,7 +452,7 @@ mod tests {
         .fetch_one(&pool)
         .await
         .expect("read final purchased balance");
-        assert_eq!(balance, 60);
+        assert_eq!(balance, 85);
 
         pool.close().await;
     }
