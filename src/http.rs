@@ -1,20 +1,21 @@
 use axum::{
     Json, Router,
     body::Body,
-    extract::{Extension, State},
+    extract::{Extension, Query, State},
     http::{Request, StatusCode, header::AUTHORIZATION},
     middleware::{self, Next},
     response::Response,
     routing::get,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
 use crate::integrations::{
-    AuthenticatedIntegration, IntegrationAuthError, authenticate_integration,
+    AuthenticatedIntegration, IntegrationAuthError, IntegrationScope, authenticate_integration,
 };
+use crate::wallet::{WalletQueryError, get_wallet_balance_by_identity};
 
 #[derive(Clone)]
 struct AppState {
@@ -37,13 +38,34 @@ struct ReadinessResponse {
 struct IntegrationResponse {
     integration_id: Uuid,
     name: String,
+    platform: Option<String>,
     scopes: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct WalletLookupQuery {
+    external_user_id: String,
+}
+
+#[derive(Serialize)]
+struct WalletResponse {
+    status: String,
+    purchased: i64,
+    earned: i64,
+    promotional: i64,
+    total: i128,
+}
+
+#[derive(Serialize)]
+struct ApiErrorResponse {
+    error: &'static str,
 }
 
 pub fn router(pool: PgPool) -> Router {
     let state = AppState { db: pool.clone() };
     let protected_api = Router::new()
         .route("/integration", get(current_integration))
+        .route("/wallet", get(current_wallet))
         .route_layer(middleware::from_fn_with_state(pool, authenticate_request));
 
     Router::new()
@@ -114,6 +136,7 @@ async fn current_integration(
     Json(IntegrationResponse {
         integration_id: integration.integration_id,
         name: integration.name,
+        platform: integration.platform,
         scopes: integration
             .scopes
             .iter()
