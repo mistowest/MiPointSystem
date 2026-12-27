@@ -1,0 +1,334 @@
+use std::{env, time::Duration};
+
+use hmac::{Hmac, Mac};
+use reqwest::{Client, StatusCode, Url};
+use serde::Deserialize;
+use sha2::Sha256;
+use thiserror::Error;
+
+type HmacSha256 = Hmac<Sha256>;
+
+/// Server-side Z.PAY API client. Credentials are never exposed through
+/// response types or Debug output.
+#[derive(Clone)]
+pub struct ZPayClient {
+    client: Client,
+    base_url: String,
+    client_id: reqwest::header::HeaderValue,
+    client_secret: reqwest::header::HeaderValue,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZPayPayment {
+    pub payment_id: String,
+    pub status: String,
+    pub copy_paste: Option<String>,
+    pub qr_code_base64: Option<String>,
+    pub amount_cents: Option<i64>,
+}
+
+#[derive(Debug, Error)]
+pub enum ZPayError {
+    #[error("Z.PAY client credentials are not configured")]
+    MissingCredentials,
+    #[error("Z.PAY base URL must use HTTPS")]
+    InvalidBaseUrl,
+    #[error("Z.PAY credentials contain invalid HTTP header values")]
+    InvalidCredentials,
+    #[error("Pix payment request is invalid")]
+    InvalidRequest,
+    #[error("Z.PAY request outcome is unknown; retry with the same persisted idempotency key")]
+    OutcomeUnknown,
+    #[error("Z.PAY returned HTTP {0}")]
+    HttpStatus(StatusCode),
+    #[error("Z.PAY response is invalid")]
+    InvalidResponse,
+    #[error(transparent)]
+    Transport(#[from] reqwest::Error),
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum WebhookVerificationError {
+    #[error("webhook timestamp is invalid")]
+    InvalidTimestamp,
+    #[error("webhook timestamp is outside the allowed tolerance")]
+    StaleTimestamp,
+    #[error("webhook signature is malformed")]
+    InvalidSignature,
+    #[error("webhook signature does not match")]
+    SignatureMismatch,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PaymentResponse {
+    payment_id: String,
+    status: String,
+    copy_paste: Option<String>,
+    qr_code_base64: Option<String>,
+    amount: Option<serde_json::Number>,
+}
+
+impl ZPayClient {
+    /// Returns None when no Z.PAY credentials are configured. A partial
+    /// credential pair is an error rather than silently disabling payments.
+    pub fn from_env() -> Result<Option<Self>, ZPayError> {
+        let client_id = env::var("ZPAY_CLIENT_ID").ok();
+        let client_secret = env::var("ZPAY_CLIENT_SECRET").ok();
+        match (client_id, client_secret) {
+            (None, None) => Ok(None),
+            (Some(client_id), Some(client_secret))
+                if !client_id.trim().is_empty() && !client_secret.trim().is_empty() =>
+            {
+                let base_url = env::var("ZPAY_BASE_URL")
+                    .unwrap_or_else(|_| "https://zpaysolution.com/api/v1".to_owned());
+                Self::new(client_id, client_secret, base_url).map(Some)
+            }
+            _ => Err(ZPayError::MissingCredentials),
+        }
+    }
+
+    pub fn new(
+        client_id: String,
+        client_secret: String,
+        base_url: String,
+    ) -> Result<Self, ZPayError> {
+        let parsed = Url::parse(&base_url).map_err(|_| ZPayError::InvalidBaseUrl)?;
+        let local_http = parsed.scheme() == "http"
+            && matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "::1"));
+        if (parsed.scheme() != "https" && !local_http) || parsed.host_str().is_none() {
+            return Err(ZPayError::InvalidBaseUrl);
+        }
+        if client_id.trim().is_empty() || client_secret.trim().is_empty() {
+            return Err(ZPayError::MissingCredentials);
+        }
+        let client_id = reqwest::header::HeaderValue::from_str(&client_id)
+            .map_err(|_| ZPayError::InvalidCredentials)?;
+        let client_secret = reqwest::header::HeaderValue::from_str(&client_secret)
+            .map_err(|_| ZPayError::InvalidCredentials)?;
+
+        let client = Client::builder()
+            .timeout(Duration::from_secs(30))
+            .build()?;
+        Ok(Self {
+            client,
+            base_url: base_url.trim_end_matches('/').to_owned(),
+            client_id,
+            client_secret,
+        })
+    }
+
+    /// Creates a Pix charge. BRL is represented as integer cents internally
+    /// and formatted as an exact decimal JSON number without floating point.
+    /// The caller must persist provider_idempotency_key before invoking this.
+    pub async fn create_pix(
+        &self,
+        amount_cents: i64,
+        payer_name: &str,
+        description: &str,
+        provider_idempotency_key: &str,
+    ) -> Result<ZPayPayment, ZPayError> {
+        if amount_cents < 200
+            || payer_name.trim().is_empty()
+            || payer_name.len() > 120
+            || description.trim().is_empty()
+            || description.len() > 200
+            || provider_idempotency_key.trim().is_empty()
+            || provider_idempotency_key.len() > 128
+        {
+            return Err(ZPayError::InvalidRequest);
+        }
+
+        let amount = format!("{}.{:02}", amount_cents / 100, amount_cents % 100);
+        let payer_name = serde_json::to_string(payer_name).map_err(|_| ZPayError::InvalidRequest)?;
+        let description =
+            serde_json::to_string(description).map_err(|_| ZPayError::InvalidRequest)?;
+        let idempotency_key = serde_json::to_string(provider_idempotency_key)
+            .map_err(|_| ZPayError::InvalidRequest)?;
+        let body = format!(
+            "{{\"amount\":{amount},\"payerName\":{payer_name},\"description\":{description},\"idempotencyKey\":{idempotency_key}}}"
+        );
+
+        let response = self
+            .client
+            .post(format!("{}/payments", self.base_url))
+            .headers(self.auth_headers())
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body)
+            .send()
+            .await
+            .map_err(|_| ZPayError::OutcomeUnknown)?;
+        self.parse_payment_response(response).await
+    }
+
+    /// Retrieves an existing payment after a retry or an uncertain create
+    /// outcome. This is a read and never creates another charge.
+    pub async fn get_payment(&self, payment_id: &str) -> Result<ZPayPayment, ZPayError> {
+        if payment_id.trim().is_empty()
+            || payment_id.len() > 200
+            || payment_id.chars().any(char::is_whitespace)
+        {
+            return Err(ZPayError::InvalidRequest);
+        }
+        let mut url =
+            Url::parse(&format!("{}/payments/", self.base_url)).map_err(|_| ZPayError::InvalidBaseUrl)?;
+        url.path_segments_mut()
+            .map_err(|_| ZPayError::InvalidBaseUrl)?
+            .pop_if_empty()
+            .push(payment_id);
+
+        let response = self
+            .client
+            .get(url)
+            .headers(self.auth_headers())
+            .send()
+            .await?;
+        self.parse_payment_response(response).await
+    }
+
+    fn auth_headers(&self) -> reqwest::header::HeaderMap {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("client-id", self.client_id.clone());
+        headers.insert("client-secret", self.client_secret.clone());
+        headers
+    }
+
+    async fn parse_payment_response(
+        &self,
+        response: reqwest::Response,
+    ) -> Result<ZPayPayment, ZPayError> {
+        let status = response.status();
+        if !status.is_success() {
+            return Err(ZPayError::HttpStatus(status));
+        }
+        let body = response.bytes().await.map_err(|_| ZPayError::OutcomeUnknown)?;
+        let parsed: PaymentResponse =
+            serde_json::from_slice(&body).map_err(|_| ZPayError::InvalidResponse)?;
+        if parsed.payment_id.trim().is_empty() || parsed.status.trim().is_empty() {
+            return Err(ZPayError::InvalidResponse);
+        }
+        let amount_cents = parsed.amount.as_ref().map(parse_brl_amount_cents).transpose()?;
+        Ok(ZPayPayment {
+            payment_id: parsed.payment_id,
+            status: parsed.status,
+            copy_paste: parsed.copy_paste,
+            qr_code_base64: parsed.qr_code_base64,
+            amount_cents,
+        })
+    }
+}
+
+/// Verify Z.PAY HMAC-SHA256 over timestamp + dot + the exact raw body.
+/// Timestamp tolerance is five minutes; comparison is constant-time.
+pub fn verify_webhook_signature(
+    secret: &str,
+    timestamp: &str,
+    signature: &str,
+    raw_body: &[u8],
+    now_unix_seconds: i64,
+) -> Result<(), WebhookVerificationError> {
+    let timestamp_value = timestamp
+        .parse::<i64>()
+        .map_err(|_| WebhookVerificationError::InvalidTimestamp)?;
+    if now_unix_seconds.abs_diff(timestamp_value) > 300 {
+        return Err(WebhookVerificationError::StaleTimestamp);
+    }
+    let signature_bytes = decode_hex(signature)?;
+    let mut mac = HmacSha256::new_from_slice(secret.as_bytes())
+        .map_err(|_| WebhookVerificationError::InvalidSignature)?;
+    mac.update(timestamp.as_bytes());
+    mac.update(b".");
+    mac.update(raw_body);
+    mac.verify_slice(&signature_bytes)
+        .map_err(|_| WebhookVerificationError::SignatureMismatch)
+}
+
+fn decode_hex(value: &str) -> Result<Vec<u8>, WebhookVerificationError> {
+    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(WebhookVerificationError::InvalidSignature);
+    }
+    let mut decoded = Vec::with_capacity(32);
+    for pair in value.as_bytes().chunks_exact(2) {
+        let high = hex_nibble(pair[0]).ok_or(WebhookVerificationError::InvalidSignature)?;
+        let low = hex_nibble(pair[1]).ok_or(WebhookVerificationError::InvalidSignature)?;
+        decoded.push((high << 4) | low);
+    }
+    Ok(decoded)
+}
+
+fn hex_nibble(value: u8) -> Option<u8> {
+    match value {
+        b'0'..=b'9' => Some(value - b'0'),
+        b'a'..=b'f' => Some(value - b'a' + 10),
+        b'A'..=b'F' => Some(value - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn parse_brl_amount_cents(value: &serde_json::Number) -> Result<i64, ZPayError> {
+    let decimal = value.to_string();
+    let (whole, fraction) = decimal.split_once('.').unwrap_or((&decimal, "0"));
+    if whole.is_empty()
+        || !whole.bytes().all(|byte| byte.is_ascii_digit())
+        || fraction.is_empty()
+        || fraction.len() > 2
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return Err(ZPayError::InvalidResponse);
+    }
+    let whole = whole.parse::<i64>().map_err(|_| ZPayError::InvalidResponse)?;
+    let fraction = if fraction.len() == 1 {
+        format!("{fraction}0")
+    } else {
+        fraction.to_owned()
+    }
+    .parse::<i64>()
+    .map_err(|_| ZPayError::InvalidResponse)?;
+    whole
+        .checked_mul(100)
+        .and_then(|amount| amount.checked_add(fraction))
+        .ok_or(ZPayError::InvalidResponse)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_brl_as_exact_integer_cents() {
+        let amount = serde_json::json!(24.5);
+        assert_eq!(parse_brl_amount_cents(amount.as_number().unwrap()).unwrap(), 2450);
+        let minimum = serde_json::json!(2);
+        assert_eq!(parse_brl_amount_cents(minimum.as_number().unwrap()).unwrap(), 200);
+    }
+
+    #[test]
+    fn verifies_timestamped_webhook_hmac() {
+        let secret = "zwhsec-test-secret";
+        let timestamp = "1800000000";
+        let body = br#"{"event":"payment.paid"}"#;
+        let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(timestamp.as_bytes());
+        mac.update(b".");
+        mac.update(body);
+        let signature = mac
+            .finalize()
+            .into_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+
+        assert_eq!(
+            verify_webhook_signature(secret, timestamp, &signature, body, 1_800_000_000),
+            Ok(())
+        );
+        assert_eq!(
+            verify_webhook_signature(secret, timestamp, &signature, body, 1_800_000_301),
+            Err(WebhookVerificationError::StaleTimestamp)
+        );
+        assert_eq!(
+            verify_webhook_signature(secret, timestamp, "00", body, 1_800_000_000),
+            Err(WebhookVerificationError::InvalidSignature)
+        );
+    }
+}
