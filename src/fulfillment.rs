@@ -371,3 +371,180 @@ pub async fn retry_fulfillment_task(
     }
     Ok(())
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        identity::register_verified_identity,
+        integrations::{CreateIntegration, IntegrationScope, create_integration},
+        orders::{CreateOrder, CreateOrderLine, create_order},
+        payments::{
+            CreatePaymentAttempt, RecordVerifiedPaymentEvent, VerifiedPaymentEventKind,
+            attach_provider_reference, create_payment_attempt, record_verified_payment_event,
+        },
+    };
+
+    #[tokio::test]
+    async fn verified_payment_enqueues_and_fulfills_order_idempotently() {
+        let Ok(database_url) = std::env::var("TEST_DATABASE_URL") else {
+            return;
+        };
+        let pool = PgPool::connect(&database_url)
+            .await
+            .expect("connect test database");
+        let suffix = Uuid::new_v4().simple().to_string();
+        let platform = format!("fulfill-{}", &suffix[..8]);
+        let external_user_id = format!("fulfillment-user-{suffix}");
+        let identity = register_verified_identity(&pool, &platform, &external_user_id)
+            .await
+            .expect("register verified identity");
+        let integration = create_integration(
+            &pool,
+            CreateIntegration {
+                name: "Fulfillment test integration".to_owned(),
+                platform: platform.clone(),
+                scopes: vec![IntegrationScope::OrdersCreate, IntegrationScope::PaymentsWrite],
+                expires_at: None,
+            },
+        )
+        .await
+        .expect("create integration");
+
+        let sku = format!("FULFILL-{}", &suffix[..12].to_ascii_uppercase());
+        sqlx::query(
+            "INSERT INTO catalog_products (sku, name, product_kind, status)
+             VALUES ($1, 'Fulfillment fixture', 'digital', 'active')",
+        )
+        .bind(&sku)
+        .execute(&pool)
+        .await
+        .expect("create product");
+        sqlx::query(
+            "INSERT INTO catalog_offers (product_id, version, currency, amount, status)
+             SELECT id, 1, 'BRL', 1990, 'published'
+               FROM catalog_products WHERE sku = $1",
+        )
+        .bind(&sku)
+        .execute(&pool)
+        .await
+        .expect("publish offer");
+
+        let order = create_order(
+            &pool,
+            CreateOrder {
+                integration_id: integration.integration_id,
+                user_id: identity.user_id,
+                platform,
+                external_user_id,
+                idempotency_key: format!("fulfillment-order-{suffix}"),
+                lines: vec![CreateOrderLine {
+                    sku: sku.clone(),
+                    offer_version: 1,
+                    quantity: 2,
+                }],
+            },
+        )
+        .await
+        .expect("create order");
+        let attempt = create_payment_attempt(
+            &pool,
+            CreatePaymentAttempt {
+                order_reference: order.order_reference.clone(),
+                provider: "zpay_sandbox".to_owned(),
+                idempotency_key: format!("fulfillment-payment-{suffix}"),
+                request_context: "payer:Fulfillment Test".to_owned(),
+            },
+        )
+        .await
+        .expect("create payment attempt");
+        attach_provider_reference(
+            &pool,
+            attempt.attempt_id,
+            "zpay_sandbox",
+            &format!("fulfillment-provider-{suffix}"),
+        )
+        .await
+        .expect("attach provider reference");
+        record_verified_payment_event(
+            &pool,
+            RecordVerifiedPaymentEvent {
+                attempt_id: attempt.attempt_id,
+                provider: "zpay_sandbox".to_owned(),
+                provider_event_id: format!("fulfillment-success-{suffix}"),
+                kind: VerifiedPaymentEventKind::Succeeded,
+                currency: "BRL".to_owned(),
+                amount: 3980,
+                payload: format!("verified-fulfillment-payment-{suffix}").into_bytes(),
+            },
+        )
+        .await
+        .expect("record verified payment");
+
+        let queued: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM commerce_fulfillment_tasks
+              WHERE order_id = (SELECT id FROM commerce_orders WHERE order_reference = $1)",
+        )
+        .bind(&order.order_reference)
+        .fetch_one(&pool)
+        .await
+        .expect("count fulfillment tasks");
+        assert_eq!(queued, 1);
+
+        let claimed = claim_fulfillment_tasks(&pool, "worker-a", 10, 60)
+            .await
+            .expect("claim fulfillment task");
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].order_reference, order.order_reference);
+        assert_eq!(claimed[0].attempt_count, 1);
+
+        let payload = load_fulfillment_order(&pool, claimed[0].task_id, "worker-a")
+            .await
+            .expect("load immutable fulfillment order");
+        assert_eq!(payload.total_amount, 3980);
+        assert_eq!(payload.lines.len(), 1);
+        assert_eq!(payload.lines[0].sku, sku);
+        assert_eq!(payload.lines[0].product_name, "Fulfillment fixture");
+        assert_eq!(payload.lines[0].quantity, 2);
+
+        let completed = complete_fulfillment_task(
+            &pool,
+            claimed[0].task_id,
+            "worker-a",
+            "delivery-reference-001",
+        )
+        .await
+        .expect("complete fulfillment task");
+        assert!(!completed.replayed);
+        let replay = complete_fulfillment_task(
+            &pool,
+            claimed[0].task_id,
+            "worker-a",
+            "delivery-reference-001",
+        )
+        .await
+        .expect("replay fulfillment completion");
+        assert!(replay.replayed);
+        assert!(matches!(
+            complete_fulfillment_task(
+                &pool,
+                claimed[0].task_id,
+                "worker-a",
+                "different-delivery-reference",
+            )
+            .await,
+            Err(FulfillmentError::CompletionConflict)
+        ));
+
+        let status: String = sqlx::query_scalar(
+            "SELECT status FROM commerce_orders WHERE order_reference = $1",
+        )
+        .bind(&order.order_reference)
+        .fetch_one(&pool)
+        .await
+        .expect("read final order status");
+        assert_eq!(status, "fulfilled");
+        pool.close().await;
+    }
+}
