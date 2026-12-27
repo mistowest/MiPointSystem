@@ -96,7 +96,9 @@ BEGIN
             USING ERRCODE = '55000';
     END IF;
 
-    IF NEW.succeeded_at IS NOT NULL AND NEW.status <> 'succeeded' THEN
+    IF OLD.succeeded_at IS NULL
+       AND NEW.succeeded_at IS NOT NULL
+       AND NEW.status <> 'succeeded' THEN
         RAISE EXCEPTION 'payment success timestamp requires succeeded status'
             USING ERRCODE = '55000';
     END IF;
