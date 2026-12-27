@@ -162,11 +162,12 @@ pub async fn create_payment_attempt(
     .ok_or(PaymentError::OrderNotFound)?;
 
     let idempotency_scope = format!("order:{}", order.id);
-    let canonical_request = format!(
-        "order:{}:provider:{}",
-        request.order_reference.len(),
-        request.order_reference
-    ) + &format!(":provider:{}:{}", request.provider.len(), request.provider);
+    let canonical_request =
+        format!(
+            "order:{}:provider:{}",
+            request.order_reference.len(),
+            request.order_reference
+        ) + &format!(":provider:{}:{}", request.provider.len(), request.provider);
     let request_hash: Vec<u8> =
         sqlx::query_scalar("SELECT digest(convert_to($1, 'UTF8'), 'sha256')")
             .bind(&canonical_request)
@@ -280,8 +281,7 @@ pub async fn attach_provider_reference(
     .bind(attempt_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let (stored_provider, current_reference, status) =
-        row.ok_or(PaymentError::AttemptNotFound)?;
+    let (stored_provider, current_reference, status) = row.ok_or(PaymentError::AttemptNotFound)?;
     if stored_provider != provider {
         return Err(PaymentError::ProviderMismatch);
     }
@@ -330,11 +330,10 @@ pub async fn record_verified_payment_event(
         .execute(&mut *tx)
         .await?;
 
-    let payload_hash: Vec<u8> =
-        sqlx::query_scalar("SELECT digest($1, 'sha256')")
-            .bind(&request.payload)
-            .fetch_one(&mut *tx)
-            .await?;
+    let payload_hash: Vec<u8> = sqlx::query_scalar("SELECT digest($1, 'sha256')")
+        .bind(&request.payload)
+        .fetch_one(&mut *tx)
+        .await?;
 
     let existing = sqlx::query_as::<_, ExistingEventRow>(
         "SELECT attempt_id, event_type, payload_hash, disposition
@@ -725,7 +724,10 @@ mod tests {
             },
         )
         .await;
-        assert!(matches!(currency_mismatch, Err(PaymentError::CurrencyMismatch)));
+        assert!(matches!(
+            currency_mismatch,
+            Err(PaymentError::CurrencyMismatch)
+        ));
 
         let event = RecordVerifiedPaymentEvent {
             attempt_id: first.attempt_id,
@@ -830,5 +832,4 @@ mod tests {
         assert_eq!(late_order_status, "pending_payment");
         pool.close().await;
     }
-
 }
