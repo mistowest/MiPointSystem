@@ -16,7 +16,7 @@ MiPointSystem is the source of truth for identities, wallets, accounting, paymen
 - Ledger hardening migration: balanced transactions, append-only history, scoped idempotency and wallet projections linked to provenance accounts.
 - Funded Rewards service foundation: atomic sales-share allocation funding and idempotent earned-bucket grants backed by finite treasury capacity.
 - Periodic MPT reconciliation of wallet projections and funded treasury allocations; new grants fail closed when reconciliation is unhealthy.
-- Scoped integration bearer keys stored as SHA-256 hashes, with immediate revocation and protected `/v1/integration` and `wallet:read` endpoints.
+- Scoped integration bearer keys stored as SHA-256 hashes, with immediate revocation and per-route scopes for identity, wallet, catalog, order reads/creation, payments, and Rewards operations.
 - Wallet reads and purchase debits are bound to the integration's configured platform; an integration cannot read or debit wallets belonging to another platform.
 - Wallet purchase debits are atomic, idempotent and consume promotional, earned, then purchased MPT.
 - Wallet purchase reservations hold bucket-specific funds for two minutes by default; only committed reservations post to the ledger, while cancelled or expired holds release availability.
@@ -37,7 +37,7 @@ The catalog, order, payment, fulfillment, and entitlement boundaries are documen
 
 ## Ledger design
 
-The current ledger model and its pending economic decisions are documented in [docs/LEDGER_SPEC.md](docs/LEDGER_SPEC.md). The internal wallet and funded Rewards services now provide atomic posting, scoped idempotency and allocation-level concurrency control. BRL reconciliation remains in the Rewards Treasury domain. Scope enforcement is available to future handlers, but wallet, payment and Rewards HTTP operations remain unexposed. API-key issuance is internal-only until an administrative authorization flow exists.
+The current ledger model and its pending economic decisions are documented in [docs/LEDGER_SPEC.md](docs/LEDGER_SPEC.md). The internal wallet and funded Rewards services provide atomic posting, scoped idempotency and allocation-level concurrency control. BRL reconciliation remains in the Rewards Treasury domain. Wallet, catalog, order and Pix payment routes enforce integration scopes and platform ownership. Rewards HTTP operations and API-key issuance remain internal-only until their administrative authorization flows exist.
 
 Run the schema invariant tests against an empty PostgreSQL 17 database:
 
