@@ -39,9 +39,7 @@ struct PublishedCatalogRow {
 
 /// Returns only active products with currently published offers.
 /// Internal product and offer UUIDs are deliberately not exposed to clients.
-pub async fn list_published_catalog(
-    pool: &PgPool,
-) -> Result<Vec<CatalogProduct>, CatalogError> {
+pub async fn list_published_catalog(pool: &PgPool) -> Result<Vec<CatalogProduct>, CatalogError> {
     let rows = sqlx::query_as::<_, PublishedCatalogRow>(
         "SELECT product.id AS product_id,
                 product.sku,
