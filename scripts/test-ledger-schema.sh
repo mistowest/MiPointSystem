@@ -341,6 +341,16 @@ expect_failure "truncate purchase reservations" -c "
 TRUNCATE wallet_purchase_reservations;
 "
 
+expect_failure "create concurrent active payment attempt for one order" -c "
+INSERT INTO commerce_payment_attempts
+    (id, order_id, provider, currency, amount, idempotency_scope,
+     idempotency_key, request_hash)
+VALUES
+    ('00000000-0000-4000-8000-000000000082', '$commerce_order_id',
+     'schema-test', 'BRL', 2580, 'order:$commerce_order_id',
+     'payment-schema-test-2', digest(convert_to('payment-schema-test-2', 'UTF8'), 'sha256'));
+"
+
 expect_failure "rewrite immutable payment attempt amount" -c "
 UPDATE commerce_payment_attempts SET amount = 1 WHERE id = '$payment_attempt_id';
 "
