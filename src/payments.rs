@@ -411,8 +411,8 @@ pub async fn attach_provider_reference(
     }
 }
 
-/// Records an event only after a provider adapter has verified its signature
-/// and authoritative payment status. The raw payload is hashed, never stored.
+/// Records an event only after a provider adapter or local payment service has
+/// verified the authoritative payment outcome. The raw payload is hashed, never stored.
 ///
 /// Provider event IDs are globally deduplicated per provider. A late success
 /// after failure/cancellation is retained as manual_review and never silently

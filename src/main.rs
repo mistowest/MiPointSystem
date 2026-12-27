@@ -5,6 +5,7 @@ pub mod history;
 mod http;
 pub mod identity;
 pub mod integrations;
+pub mod mpt_checkout;
 pub mod orders;
 pub mod payments;
 pub mod reconciliation;
@@ -47,6 +48,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Ok(_) => {}
                 Err(expiry_error) => {
                     error!(error = %expiry_error, "wallet purchase reservation expiry failed")
+                }
+            }
+        }
+    });
+
+    let mpt_checkout_pool = pool.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(15));
+        loop {
+            interval.tick().await;
+            match mpt_checkout::reconcile_mpt_payment_attempts(&mpt_checkout_pool, 250).await {
+                Ok(reconciled) if reconciled > 0 => {
+                    info!(reconciled, "reconciled MPT commerce payment attempts")
+                }
+                Ok(_) => {}
+                Err(reconciliation_error) => {
+                    error!(
+                        error = %reconciliation_error,
+                        "MPT commerce payment reconciliation failed"
+                    )
                 }
             }
         }

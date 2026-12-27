@@ -18,6 +18,7 @@ use crate::history::{TransactionCursor, WalletHistoryError, get_wallet_transacti
 use crate::integrations::{
     AuthenticatedIntegration, IntegrationAuthError, IntegrationScope, authenticate_integration,
 };
+use crate::mpt_checkout::{MptCheckoutError, pay_order_with_mpt};
 use crate::orders::{CreateOrder, CreateOrderLine, OrderError, create_order};
 use crate::payments::{
     CreatePaymentAttempt, PaymentError, RecordVerifiedPaymentEvent, VerifiedPaymentEventKind,
@@ -154,6 +155,23 @@ struct OrderPixResponse {
 }
 
 #[derive(Deserialize)]
+struct MptCheckoutRequest {
+    idempotency_key: String,
+}
+
+#[derive(Serialize)]
+struct MptCheckoutResponse {
+    order_reference: String,
+    status: String,
+    currency: String,
+    amount: String,
+    promotional_debited: String,
+    earned_debited: String,
+    purchased_debited: String,
+    replayed: bool,
+}
+
+#[derive(Deserialize)]
 struct ZPayWebhookEnvelope {
     event: String,
     livemode: Option<bool>,
@@ -273,6 +291,10 @@ pub fn router(pool: PgPool) -> Router {
         .route("/orders", post(create_commerce_order))
         .route("/orders/{order_reference}", get(get_commerce_order))
         .route("/orders/{order_reference}/pix", post(create_order_pix))
+        .route(
+            "/orders/{order_reference}/mpt",
+            post(create_order_mpt_payment),
+        )
         .route("/wallet", get(current_wallet))
         .route("/wallet/history", get(wallet_history))
         .route("/wallet/purchases", post(create_wallet_purchase))
@@ -607,6 +629,117 @@ async fn get_commerce_order(
             )
             .collect(),
     }))
+}
+
+async fn create_order_mpt_payment(
+    State(state): State<AppState>,
+    Extension(integration): Extension<AuthenticatedIntegration>,
+    Path(order_reference): Path<String>,
+    Json(request): Json<MptCheckoutRequest>,
+) -> Result<(StatusCode, Json<MptCheckoutResponse>), (StatusCode, Json<ApiErrorResponse>)> {
+    if integration
+        .require_scope(IntegrationScope::PaymentsWrite)
+        .is_err()
+    {
+        return Err(api_error(StatusCode::FORBIDDEN, "insufficient_scope"));
+    }
+    let Some(platform) = integration.platform.as_deref() else {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "integration_platform_not_configured",
+        ));
+    };
+    let receipt = pay_order_with_mpt(
+        &state.db,
+        integration.integration_id,
+        platform,
+        &order_reference,
+        &request.idempotency_key,
+    )
+    .await
+    .map_err(mpt_checkout_api_error)?;
+    let status = if receipt.replayed {
+        StatusCode::OK
+    } else {
+        StatusCode::CREATED
+    };
+    Ok((
+        status,
+        Json(MptCheckoutResponse {
+            order_reference: receipt.order_reference,
+            status: receipt.status,
+            currency: "MPT".to_owned(),
+            amount: receipt.amount.to_string(),
+            promotional_debited: receipt.promotional_debited.to_string(),
+            earned_debited: receipt.earned_debited.to_string(),
+            purchased_debited: receipt.purchased_debited.to_string(),
+            replayed: receipt.replayed,
+        }),
+    ))
+}
+
+fn mpt_checkout_api_error(error: MptCheckoutError) -> (StatusCode, Json<ApiErrorResponse>) {
+    match error {
+        MptCheckoutError::OrderNotFound => api_error(StatusCode::NOT_FOUND, "order_not_found"),
+        MptCheckoutError::UnsupportedCurrency => api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "order_currency_must_be_mpt",
+        ),
+        MptCheckoutError::WalletNotFound => api_error(StatusCode::NOT_FOUND, "wallet_not_found"),
+        MptCheckoutError::InsufficientFunds => {
+            api_error(StatusCode::PAYMENT_REQUIRED, "insufficient_mpt_balance")
+        }
+        MptCheckoutError::WalletInactive => api_error(StatusCode::CONFLICT, "wallet_inactive"),
+        MptCheckoutError::UserUnavailable => {
+            api_error(StatusCode::CONFLICT, "wallet_owner_unavailable")
+        }
+        MptCheckoutError::AttemptNotPayable => api_error(
+            StatusCode::CONFLICT,
+            "payment_attempt_not_payable_use_new_key",
+        ),
+        MptCheckoutError::ReservationExpired => {
+            api_error(StatusCode::CONFLICT, "mpt_reservation_expired_use_new_key")
+        }
+        MptCheckoutError::Database(error) => {
+            tracing::error!(%error, "MPT checkout database error");
+            api_error(StatusCode::SERVICE_UNAVAILABLE, "payments_unavailable")
+        }
+        MptCheckoutError::Payment(error) => payment_api_error(error),
+        MptCheckoutError::Reservation(error) => match error {
+            PurchaseReservationError::InvalidAmount | PurchaseReservationError::InvalidRequest => {
+                api_error(StatusCode::BAD_REQUEST, "invalid_mpt_checkout_request")
+            }
+            PurchaseReservationError::WalletNotFound => {
+                api_error(StatusCode::NOT_FOUND, "wallet_not_found")
+            }
+            PurchaseReservationError::WalletInactive => {
+                api_error(StatusCode::CONFLICT, "wallet_inactive")
+            }
+            PurchaseReservationError::UserUnavailable => {
+                api_error(StatusCode::CONFLICT, "wallet_owner_unavailable")
+            }
+            PurchaseReservationError::InsufficientFunds => {
+                api_error(StatusCode::PAYMENT_REQUIRED, "insufficient_mpt_balance")
+            }
+            PurchaseReservationError::IdempotencyConflict => {
+                api_error(StatusCode::CONFLICT, "idempotency_conflict")
+            }
+            PurchaseReservationError::ReservationNotFound => {
+                api_error(StatusCode::NOT_FOUND, "reservation_not_found")
+            }
+            PurchaseReservationError::ReservationNotPending
+            | PurchaseReservationError::ReservationExpired => {
+                api_error(StatusCode::CONFLICT, "mpt_reservation_not_payable")
+            }
+            PurchaseReservationError::LedgerAccountNotFound => {
+                api_error(StatusCode::SERVICE_UNAVAILABLE, "ledger_unavailable")
+            }
+            PurchaseReservationError::Database(error) => {
+                tracing::error!(%error, "MPT checkout reservation database error");
+                api_error(StatusCode::SERVICE_UNAVAILABLE, "payments_unavailable")
+            }
+        },
+    }
 }
 
 async fn create_order_pix(
@@ -1390,6 +1523,7 @@ mod tests {
     use super::*;
     use crate::identity::register_verified_identity;
     use crate::integrations::{CreateIntegration, IntegrationScope, create_integration};
+    use crate::mpt_checkout::reconcile_mpt_payment_attempts;
     use crate::orders::{CreateOrder, CreateOrderLine, create_order};
     use crate::payments::{CreatePaymentAttempt, create_payment_attempt};
     use crate::transactions::{
@@ -2134,6 +2268,377 @@ mod tests {
         assert!(order_json.contains(r#""status":"paid""#));
         assert!(order_json.contains(r#""provider":"zpay_sandbox""#));
         assert!(order_json.contains(r#""status":"succeeded""#));
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn mpt_order_checkout_uses_bucket_priority_and_is_idempotent() {
+        let Ok(database_url) = std::env::var("TEST_DATABASE_URL") else {
+            return;
+        };
+        let pool = PgPool::connect(&database_url)
+            .await
+            .expect("connect database");
+        let suffix = Uuid::new_v4().simple().to_string();
+        let platform = format!("mpt-checkout-{}", &suffix[..8]);
+        let external_user_id = format!("mpt-checkout-user-{suffix}");
+        let identity = register_verified_identity(&pool, &platform, &external_user_id)
+            .await
+            .expect("register MPT checkout customer");
+        let integration = create_integration(
+            &pool,
+            CreateIntegration {
+                name: "MPT checkout integration".to_owned(),
+                platform: platform.clone(),
+                scopes: vec![
+                    IntegrationScope::PaymentsWrite,
+                    IntegrationScope::OrdersRead,
+                ],
+                expires_at: None,
+            },
+        )
+        .await
+        .expect("create MPT checkout integration");
+
+        for (bucket, key) in [
+            (WalletBucket::Promotional, "promo-fund"),
+            (WalletBucket::Purchased, "purchased-fund"),
+        ] {
+            apply_wallet_transaction(
+                &pool,
+                ApplyWalletTransaction {
+                    wallet_id: identity.wallet_id,
+                    bucket,
+                    direction: WalletTransactionDirection::Credit,
+                    amount: 100,
+                    transaction_type: "test_credit".to_owned(),
+                    description: "MPT checkout test funding".to_owned(),
+                    idempotency_scope: format!("mpt-checkout-funding:{suffix}"),
+                    idempotency_key: key.to_owned(),
+                },
+            )
+            .await
+            .expect("fund MPT checkout wallet");
+        }
+
+        let sku = format!("MPT-CHECKOUT-{}", &suffix[..8].to_ascii_uppercase());
+        sqlx::query(
+            "INSERT INTO catalog_products (sku, name, product_kind, status)
+             VALUES ($1, 'MPT checkout product', 'digital', 'active')",
+        )
+        .bind(&sku)
+        .execute(&pool)
+        .await
+        .expect("create MPT checkout product");
+        sqlx::query(
+            "INSERT INTO catalog_offers (product_id, version, currency, amount, status)
+             SELECT id, 1, 'MPT', 150, 'published'
+               FROM catalog_products WHERE sku = $1",
+        )
+        .bind(&sku)
+        .execute(&pool)
+        .await
+        .expect("publish MPT checkout offer");
+        let order = create_order(
+            &pool,
+            CreateOrder {
+                integration_id: integration.integration_id,
+                user_id: identity.user_id,
+                platform: platform.clone(),
+                external_user_id: external_user_id.clone(),
+                idempotency_key: format!("mpt-order-{suffix}"),
+                lines: vec![CreateOrderLine {
+                    sku: sku.clone(),
+                    offer_version: 1,
+                    quantity: 1,
+                }],
+            },
+        )
+        .await
+        .expect("create MPT order");
+
+        let app = router(pool.clone());
+        let payment_body = format!(r#"{{"idempotency_key":"mpt-payment-{suffix}"}}"#);
+        let first = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/v1/orders/{}/mpt", order.order_reference))
+                    .header(AUTHORIZATION, format!("Bearer {}", integration.token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(payment_body.clone()))
+                    .expect("build MPT checkout request"),
+            )
+            .await
+            .expect("execute MPT checkout");
+        assert_eq!(first.status(), StatusCode::CREATED);
+        let first_body = first
+            .into_body()
+            .collect()
+            .await
+            .expect("collect MPT checkout response")
+            .to_bytes();
+        let first_json =
+            String::from_utf8(first_body.to_vec()).expect("MPT checkout response is UTF-8");
+        assert!(first_json.contains(r#""status":"paid""#));
+        assert!(first_json.contains(r#""promotional_debited":"100""#));
+        assert!(first_json.contains(r#""earned_debited":"0""#));
+        assert!(first_json.contains(r#""purchased_debited":"50""#));
+        assert!(first_json.contains(r#""replayed":false"#));
+
+        let replay = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/v1/orders/{}/mpt", order.order_reference))
+                    .header(AUTHORIZATION, format!("Bearer {}", integration.token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(payment_body))
+                    .expect("build MPT checkout replay"),
+            )
+            .await
+            .expect("execute MPT checkout replay");
+        assert_eq!(replay.status(), StatusCode::OK);
+        let replay_body = replay
+            .into_body()
+            .collect()
+            .await
+            .expect("collect MPT replay response")
+            .to_bytes();
+        assert!(
+            String::from_utf8(replay_body.to_vec())
+                .expect("MPT replay response is UTF-8")
+                .contains(r#""replayed":true"#)
+        );
+
+        let balances: Vec<(String, i64)> =
+            sqlx::query_as("SELECT bucket, balance FROM wallet_balances WHERE wallet_id = $1")
+                .bind(identity.wallet_id)
+                .fetch_all(&pool)
+                .await
+                .expect("read wallet balances after MPT checkout");
+        assert_eq!(
+            balances
+                .iter()
+                .find(|(bucket, _)| bucket == "promotional")
+                .unwrap()
+                .1,
+            0
+        );
+        assert_eq!(
+            balances
+                .iter()
+                .find(|(bucket, _)| bucket == "earned")
+                .unwrap()
+                .1,
+            0
+        );
+        assert_eq!(
+            balances
+                .iter()
+                .find(|(bucket, _)| bucket == "purchased")
+                .unwrap()
+                .1,
+            50
+        );
+
+        let order_status: String =
+            sqlx::query_scalar("SELECT status FROM commerce_orders WHERE order_reference = $1")
+                .bind(&order.order_reference)
+                .fetch_one(&pool)
+                .await
+                .expect("read MPT order status");
+        assert_eq!(order_status, "paid");
+        let purchase_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)
+               FROM ledger_transactions
+              WHERE transaction_type = 'purchase'
+                AND description = $1",
+        )
+        .bind(format!("Commerce order {}", order.order_reference))
+        .fetch_one(&pool)
+        .await
+        .expect("count MPT purchase ledger transactions");
+        assert_eq!(purchase_count, 1);
+
+        let detail = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/v1/orders/{}", order.order_reference))
+                    .header(AUTHORIZATION, format!("Bearer {}", integration.token))
+                    .body(Body::empty())
+                    .expect("build MPT order read"),
+            )
+            .await
+            .expect("execute MPT order read");
+        assert_eq!(detail.status(), StatusCode::OK);
+        let detail_body = detail
+            .into_body()
+            .collect()
+            .await
+            .expect("collect MPT order read")
+            .to_bytes();
+        let detail_json =
+            String::from_utf8(detail_body.to_vec()).expect("MPT order detail is UTF-8");
+        assert!(detail_json.contains(r#""provider":"mipoint""#));
+        assert!(detail_json.contains(r#""status":"succeeded""#));
+
+        let insufficient_sku = format!("MPT-INSUFFICIENT-{}", &suffix[..8].to_ascii_uppercase());
+        sqlx::query(
+            "INSERT INTO catalog_products (sku, name, product_kind, status)
+             VALUES ($1, 'MPT insufficient product', 'digital', 'active')",
+        )
+        .bind(&insufficient_sku)
+        .execute(&pool)
+        .await
+        .expect("create insufficient funds product");
+        sqlx::query(
+            "INSERT INTO catalog_offers (product_id, version, currency, amount, status)
+             SELECT id, 1, 'MPT', 100, 'published'
+               FROM catalog_products WHERE sku = $1",
+        )
+        .bind(&insufficient_sku)
+        .execute(&pool)
+        .await
+        .expect("publish insufficient funds offer");
+        let insufficient_order = create_order(
+            &pool,
+            CreateOrder {
+                integration_id: integration.integration_id,
+                user_id: identity.user_id,
+                platform: platform.clone(),
+                external_user_id: external_user_id.clone(),
+                idempotency_key: format!("mpt-insufficient-order-{suffix}"),
+                lines: vec![CreateOrderLine {
+                    sku: insufficient_sku,
+                    offer_version: 1,
+                    quantity: 1,
+                }],
+            },
+        )
+        .await
+        .expect("create insufficient funds MPT order");
+        let insufficient = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/v1/orders/{}/mpt",
+                        insufficient_order.order_reference
+                    ))
+                    .header(AUTHORIZATION, format!("Bearer {}", integration.token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(format!(
+                        r#"{{"idempotency_key":"mpt-insufficient-{suffix}"}}"#
+                    )))
+                    .expect("build insufficient funds checkout"),
+            )
+            .await
+            .expect("execute insufficient funds checkout");
+        assert_eq!(insufficient.status(), StatusCode::PAYMENT_REQUIRED);
+        let remaining_purchased: i64 = sqlx::query_scalar(
+            "SELECT balance FROM wallet_balances WHERE wallet_id = $1 AND bucket = 'purchased'",
+        )
+        .bind(identity.wallet_id)
+        .fetch_one(&pool)
+        .await
+        .expect("read remaining purchased balance");
+        assert_eq!(remaining_purchased, 50);
+
+        let worker_sku = format!("MPT-WORKER-{}", &suffix[..8].to_ascii_uppercase());
+        sqlx::query(
+            "INSERT INTO catalog_products (sku, name, product_kind, status)
+             VALUES ($1, 'MPT worker product', 'digital', 'active')",
+        )
+        .bind(&worker_sku)
+        .execute(&pool)
+        .await
+        .expect("create MPT worker product");
+        sqlx::query(
+            "INSERT INTO catalog_offers (product_id, version, currency, amount, status)
+             SELECT id, 1, 'MPT', 25, 'published'
+               FROM catalog_products WHERE sku = $1",
+        )
+        .bind(&worker_sku)
+        .execute(&pool)
+        .await
+        .expect("publish MPT worker offer");
+        let worker_order = create_order(
+            &pool,
+            CreateOrder {
+                integration_id: integration.integration_id,
+                user_id: identity.user_id,
+                platform: platform.clone(),
+                external_user_id: external_user_id.clone(),
+                idempotency_key: format!("mpt-worker-order-{suffix}"),
+                lines: vec![CreateOrderLine {
+                    sku: worker_sku,
+                    offer_version: 1,
+                    quantity: 1,
+                }],
+            },
+        )
+        .await
+        .expect("create MPT worker order");
+        let worker_attempt = create_payment_attempt(
+            &pool,
+            CreatePaymentAttempt {
+                order_reference: worker_order.order_reference.clone(),
+                provider: "mipoint".to_owned(),
+                idempotency_key: format!("mpt-worker-payment-{suffix}"),
+                request_context: format!("wallet:{}", identity.wallet_id),
+            },
+        )
+        .await
+        .expect("create worker payment attempt");
+        let worker_order_id: Uuid =
+            sqlx::query_scalar("SELECT id FROM commerce_orders WHERE order_reference = $1")
+                .bind(&worker_order.order_reference)
+                .fetch_one(&pool)
+                .await
+                .expect("read worker order ID");
+        let worker_reservation = reserve_wallet_purchase(
+            &pool,
+            ReserveWalletPurchase {
+                wallet_id: identity.wallet_id,
+                integration_id: integration.integration_id,
+                amount: worker_attempt.amount,
+                description: format!("Commerce order {}", worker_order.order_reference),
+                idempotency_scope: format!("commerce-order:{worker_order_id}"),
+                idempotency_key: format!("payment:{}", worker_attempt.attempt_id),
+            },
+        )
+        .await
+        .expect("reserve worker MPT payment");
+        complete_wallet_purchase_reservation(
+            &pool,
+            integration.integration_id,
+            worker_reservation.reservation_id,
+        )
+        .await
+        .expect("commit worker MPT reservation");
+        let reconciled = reconcile_mpt_payment_attempts(&pool, 100)
+            .await
+            .expect("reconcile committed MPT payment");
+        assert!(reconciled >= 1);
+        let worker_order_status: String =
+            sqlx::query_scalar("SELECT status FROM commerce_orders WHERE order_reference = $1")
+                .bind(&worker_order.order_reference)
+                .fetch_one(&pool)
+                .await
+                .expect("read reconciled worker order status");
+        assert_eq!(worker_order_status, "paid");
+        let worker_attempt_status: String =
+            sqlx::query_scalar("SELECT status FROM commerce_payment_attempts WHERE id = $1")
+                .bind(worker_attempt.attempt_id)
+                .fetch_one(&pool)
+                .await
+                .expect("read reconciled worker attempt status");
+        assert_eq!(worker_attempt_status, "succeeded");
         pool.close().await;
     }
 }
