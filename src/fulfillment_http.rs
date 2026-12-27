@@ -248,7 +248,7 @@ mod tests {
             &pool,
             crate::integrations::CreateIntegration {
                 name: "Fulfillment scope test".to_owned(),
-                platform: format!("fulfill-{}", Uuid::new_v4().simple()),
+                platform: format!("fulfill-{}", &Uuid::new_v4().simple().to_string()[..8]),
                 scopes: vec![IntegrationScope::WalletRead],
                 expires_at: None,
             },
@@ -288,7 +288,7 @@ mod tests {
             &pool,
             crate::integrations::CreateIntegration {
                 name: "Fulfillment read scope test".to_owned(),
-                platform: format!("fulfill-{}", Uuid::new_v4().simple()),
+                platform: format!("fulfill-{}", &Uuid::new_v4().simple().to_string()[..8]),
                 scopes: vec![IntegrationScope::FulfillmentRead],
                 expires_at: None,
             },
