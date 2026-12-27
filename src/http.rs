@@ -1208,6 +1208,8 @@ mod tests {
     use super::*;
     use crate::identity::register_verified_identity;
     use crate::integrations::{CreateIntegration, IntegrationScope, create_integration};
+    use crate::orders::{CreateOrder, CreateOrderLine, create_order};
+    use crate::payments::{CreatePaymentAttempt, create_payment_attempt};
     use crate::transactions::{
         ApplyWalletTransaction, WalletBucket, WalletTransactionDirection, apply_wallet_transaction,
     };
@@ -1779,6 +1781,152 @@ mod tests {
             .await
             .expect("execute public webhook request");
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        pool.close().await;
+    }
+
+
+    #[tokio::test]
+    async fn signed_sandbox_zpay_webhook_marks_matching_order_paid_idempotently() {
+        use hmac::{Hmac, Mac};
+        use sha2::Sha256;
+
+        let Ok(database_url) = std::env::var("TEST_DATABASE_URL") else {
+            return;
+        };
+        let pool = PgPool::connect(&database_url)
+            .await
+            .expect("connect database");
+        let suffix = Uuid::new_v4().simple().to_string();
+        let platform = format!("zpay-hook-{}", &suffix[..8]);
+        let external_user_id = format!("zpay-hook-user-{suffix}");
+        let identity = register_verified_identity(&pool, &platform, &external_user_id)
+            .await
+            .expect("register webhook customer identity");
+        let integration = create_integration(
+            &pool,
+            CreateIntegration {
+                name: "Z.PAY webhook test".to_owned(),
+                platform: platform.clone(),
+                scopes: vec![IntegrationScope::OrdersCreate],
+                expires_at: None,
+            },
+        )
+        .await
+        .expect("create order integration");
+        let sku = format!("ZPAY-{}", &suffix[..12].to_ascii_uppercase());
+        sqlx::query(
+            "INSERT INTO catalog_products (sku, name, product_kind, status)
+             VALUES ($1, 'Z.PAY webhook product', 'digital', 'active')",
+        )
+        .bind(&sku)
+        .execute(&pool)
+        .await
+        .expect("create webhook product");
+        sqlx::query(
+            "INSERT INTO catalog_offers (product_id, version, currency, amount, status)
+             SELECT id, 1, 'BRL', 2450, 'published'
+               FROM catalog_products WHERE sku = $1",
+        )
+        .bind(&sku)
+        .execute(&pool)
+        .await
+        .expect("publish webhook offer");
+        let order = create_order(
+            &pool,
+            CreateOrder {
+                integration_id: integration.integration_id,
+                user_id: identity.user_id,
+                platform,
+                external_user_id,
+                idempotency_key: format!("zpay-order-{suffix}"),
+                lines: vec![CreateOrderLine {
+                    sku,
+                    offer_version: 1,
+                    quantity: 1,
+                }],
+            },
+        )
+        .await
+        .expect("create webhook order");
+        let attempt = create_payment_attempt(
+            &pool,
+            CreatePaymentAttempt {
+                order_reference: order.order_reference.clone(),
+                provider: "zpay_sandbox".to_owned(),
+                idempotency_key: format!("zpay-attempt-{suffix}"),
+                request_context: String::new(),
+            },
+        )
+        .await
+        .expect("create sandbox payment attempt");
+        attach_provider_reference(
+            &pool,
+            attempt.attempt_id,
+            "zpay_sandbox",
+            "sandbox-payment-123",
+        )
+        .await
+        .expect("attach sandbox payment reference");
+
+        let body = format!(
+            r#"{{"event":"sandbox.payment.paid","livemode":false,"data":{{"id":"sandbox-payment-123","status":"paid","amount":24.50,"paymentMethod":"pix","idempotencyKey":"{}"}}}}"#,
+            attempt.provider_idempotency_key
+        );
+        let timestamp = Utc::now().timestamp().to_string();
+        let secret = "zwhsec-sandbox-test-secret";
+        let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("build HMAC");
+        mac.update(timestamp.as_bytes());
+        mac.update(b".");
+        mac.update(body.as_bytes());
+        let signature = mac
+            .finalize()
+            .into_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        let mut headers = HeaderMap::new();
+        headers.insert("x-zpay-sandbox", "1".parse().unwrap());
+        headers.insert("x-zpay-timestamp", timestamp.parse().unwrap());
+        headers.insert("x-zpay-signature", signature.parse().unwrap());
+        headers.insert("x-zpay-signature-alg", "sha256".parse().unwrap());
+        headers.insert(
+            "x-zpay-event",
+            "sandbox.payment.paid".parse().unwrap(),
+        );
+        let state = AppState {
+            db: pool.clone(),
+            zpay: None,
+            zpay_webhook_secret: None,
+            zpay_sandbox_webhook_secret: Some(secret.to_owned()),
+        };
+        let response = zpay_webhook(
+            State(state.clone()),
+            headers.clone(),
+            Bytes::from(body.clone()),
+        )
+        .await
+        .expect("process signed sandbox webhook");
+        assert_eq!(response, StatusCode::NO_CONTENT);
+
+        let replay = zpay_webhook(State(state), headers, Bytes::from(body))
+            .await
+            .expect("replay signed sandbox webhook");
+        assert_eq!(replay, StatusCode::NO_CONTENT);
+
+        let order_status: String =
+            sqlx::query_scalar("SELECT status FROM commerce_orders WHERE id = $1")
+                .bind(order.order_id)
+                .fetch_one(&pool)
+                .await
+                .expect("read webhook order status");
+        assert_eq!(order_status, "paid");
+        let attempt_status: String =
+            sqlx::query_scalar("SELECT status FROM commerce_payment_attempts WHERE id = $1")
+                .bind(attempt.attempt_id)
+                .fetch_one(&pool)
+                .await
+                .expect("read webhook attempt status");
+        assert_eq!(attempt_status, "succeeded");
         pool.close().await;
     }
 
