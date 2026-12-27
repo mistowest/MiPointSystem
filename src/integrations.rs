@@ -15,6 +15,7 @@ pub enum IntegrationScope {
     PaymentsWrite,
     CatalogRead,
     OrdersCreate,
+    OrdersRead,
 }
 
 impl IntegrationScope {
@@ -29,6 +30,7 @@ impl IntegrationScope {
             Self::PaymentsWrite => "payments:write",
             Self::CatalogRead => "catalog:read",
             Self::OrdersCreate => "orders:create",
+            Self::OrdersRead => "orders:read",
         }
     }
 }
