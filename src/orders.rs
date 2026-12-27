@@ -69,10 +69,7 @@ struct ExistingOrderRow {
 ///
 /// The order and all line snapshots are committed atomically. This operation
 /// never confirms payment, reserves inventory, or mutates a wallet or ledger.
-pub async fn create_order(
-    pool: &PgPool,
-    request: CreateOrder,
-) -> Result<OrderReceipt, OrderError> {
+pub async fn create_order(pool: &PgPool, request: CreateOrder) -> Result<OrderReceipt, OrderError> {
     validate_request(&request)?;
     let canonical_request = canonical_request(&request);
     let idempotency_scope = format!("integration:{}", request.integration_id);
@@ -223,9 +220,10 @@ pub async fn create_order(
 fn validate_request(request: &CreateOrder) -> Result<(), OrderError> {
     if request.platform.len() < 2
         || request.platform.len() > 32
-        || !request.platform.bytes().all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_".contains(&byte)
-        })
+        || !request
+            .platform
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_".contains(&byte))
         || request.external_user_id.is_empty()
         || request.external_user_id.len() > 128
         || request.external_user_id.chars().any(char::is_whitespace)
@@ -241,15 +239,13 @@ fn validate_request(request: &CreateOrder) -> Result<(), OrderError> {
     for (index, line) in request.lines.iter().enumerate() {
         if !(2..=64).contains(&line.sku.len())
             || !line.sku.bytes().all(|byte| {
-                byte.is_ascii_uppercase()
-                    || byte.is_ascii_digit()
-                    || b"._-".contains(&byte)
+                byte.is_ascii_uppercase() || byte.is_ascii_digit() || b"._-".contains(&byte)
             })
             || line.offer_version <= 0
             || !(1..=100).contains(&line.quantity)
-            || request.lines[..index]
-                .iter()
-                .any(|previous| previous.sku == line.sku && previous.offer_version == line.offer_version)
+            || request.lines[..index].iter().any(|previous| {
+                previous.sku == line.sku && previous.offer_version == line.offer_version
+            })
         {
             return Err(OrderError::InvalidRequest);
         }
@@ -289,7 +285,9 @@ mod tests {
         let Ok(database_url) = std::env::var("TEST_DATABASE_URL") else {
             return;
         };
-        let pool = PgPool::connect(&database_url).await.expect("connect database");
+        let pool = PgPool::connect(&database_url)
+            .await
+            .expect("connect database");
         let suffix = Uuid::new_v4().simple().to_string();
         let platform = format!("order-test-{}", &suffix[..8]);
         let external_user_id = format!("order-user-{suffix}");
@@ -349,7 +347,13 @@ mod tests {
         let replay = create_order(&pool, request.clone())
             .await
             .expect("replay order");
-        assert_eq!(replay, OrderReceipt { replayed: true, ..first.clone() });
+        assert_eq!(
+            replay,
+            OrderReceipt {
+                replayed: true,
+                ..first.clone()
+            }
+        );
 
         let mut conflicting = request;
         conflicting.lines[0].quantity = 3;
@@ -387,9 +391,15 @@ mod tests {
         assert!(validate_request(&base).is_ok());
         let mut invalid = base.clone();
         invalid.lines[0].quantity = 0;
-        assert!(matches!(validate_request(&invalid), Err(OrderError::InvalidRequest)));
+        assert!(matches!(
+            validate_request(&invalid),
+            Err(OrderError::InvalidRequest)
+        ));
         let mut duplicate = base;
         duplicate.lines.push(duplicate.lines[0].clone());
-        assert!(matches!(validate_request(&duplicate), Err(OrderError::InvalidRequest)));
+        assert!(matches!(
+            validate_request(&duplicate),
+            Err(OrderError::InvalidRequest)
+        ));
     }
 }
