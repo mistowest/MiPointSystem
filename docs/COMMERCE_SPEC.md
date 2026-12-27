@@ -70,7 +70,7 @@ Commerce must not treat a browser redirect, client callback, or unverified webho
 - Payment amount and currency must match the immutable order total exactly before the order can become paid.
 - Provider credentials are deployment secrets and must never be stored in catalog/order rows or logs.
 
-The current Z.PAY adapter creates and retrieves Pix charges through the provider API, uses a persisted provider idempotency key across uncertain retries, and accepts payment.created, payment.paid, payment.failed, and payment.expired events only after signature and snapshot validation. Production and sandbox attempts use separate provider namespaces and webhook secrets. Sandbox events additionally require X-ZPay-Sandbox: 1, a sandbox. event prefix, and livemode=false. Pix amounts are constrained to the provider's documented R$ 2–R$ 2,000 range; provider expiry cancels the attempt but does not automatically cancel the order. Provider settlement timing, fee accounting, refunds, and chargebacks remain outside this implementation.
+The current Z.PAY adapter creates and retrieves Pix charges through the provider API, uses a persisted provider idempotency key across uncertain retries, and accepts payment.created, payment.paid, payment.failed, and payment.expired events only after signature and snapshot validation. A 30-second reconciliation worker polls referenced pending/processing attempts and recently failed/cancelled attempts, validates provider reference and exact BRL amount, and recovers missed webhooks; late success after failure enters manual review. Production and sandbox attempts use separate provider namespaces and webhook secrets. Sandbox events additionally require X-ZPay-Sandbox: 1, a sandbox. event prefix, and livemode=false. Pix amounts are constrained to the provider's documented R$ 2–R$ 2,000 range; provider expiry cancels the attempt but does not automatically cancel the order. Provider settlement timing, fee accounting, refunds, and chargebacks remain outside this implementation.
 
 ## 5. Entitlements and fulfillment
 
@@ -115,7 +115,7 @@ No automated refund or entitlement-revocation endpoint should be enabled until t
 1. [x] Add catalog product and versioned offer schema, constraints, and scoped read-only active catalog API.
 2. [x] Add scoped order creation with immutable catalog snapshots and idempotency, without claiming payment success.
 3. [x] Add internal provider-neutral payment attempts and verified event inbox.
-4. [x] Add Z.PAY Pix charge creation, retry-safe provider idempotency, signed webhook processing, and scoped order status reads.
+4. [x] Add Z.PAY Pix charge creation, retry-safe provider idempotency, signed webhook processing, scoped order status reads, and provider-status reconciliation.
 5. [x] Integrate MPT checkout using the existing wallet reservation lifecycle; do not treat a Z.PAY Pix payment as an MPT wallet credit.
 6. Add idempotent fulfillment jobs and entitlement records.
 7. Add refund/dispute workflows only after product-specific revocation and accounting policies are approved.
