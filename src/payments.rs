@@ -19,6 +19,7 @@ pub struct PaymentAttemptReceipt {
     pub attempt_id: Uuid,
     pub order_reference: String,
     pub provider: String,
+    pub provider_idempotency_key: String,
     pub currency: String,
     pub amount: i64,
     pub status: String,
@@ -104,6 +105,7 @@ struct OrderRow {
 struct ExistingAttemptRow {
     id: Uuid,
     provider: String,
+    provider_idempotency_key: String,
     currency: String,
     amount: i64,
     status: String,
@@ -172,7 +174,7 @@ pub async fn create_payment_attempt(
             .await?;
 
     let existing = sqlx::query_as::<_, ExistingAttemptRow>(
-        "SELECT id, provider, currency, amount, status, request_hash
+        "SELECT id, provider, provider_idempotency_key, currency, amount, status, request_hash
            FROM commerce_payment_attempts
           WHERE idempotency_scope = $1 AND idempotency_key = $2",
     )
@@ -190,6 +192,7 @@ pub async fn create_payment_attempt(
             attempt_id: existing.id,
             order_reference: request.order_reference,
             provider: existing.provider,
+            provider_idempotency_key: existing.provider_idempotency_key,
             currency: existing.currency,
             amount: existing.amount,
             status: existing.status,
@@ -213,15 +216,19 @@ pub async fn create_payment_attempt(
         return Err(PaymentError::OrderNotPayable);
     }
 
+    let attempt_id = Uuid::new_v4();
+    let provider_idempotency_key = format!("mpt-{}", attempt_id.simple());
     let attempt = sqlx::query_as::<_, ExistingAttemptRow>(
         "INSERT INTO commerce_payment_attempts
-            (order_id, provider, currency, amount, idempotency_scope,
-             idempotency_key, request_hash)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
-         RETURNING id, provider, currency, amount, status, request_hash",
+            (id, order_id, provider, provider_idempotency_key, currency, amount,
+             idempotency_scope, idempotency_key, request_hash)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         RETURNING id, provider, provider_idempotency_key, currency, amount, status, request_hash",
     )
+    .bind(attempt_id)
     .bind(order.id)
     .bind(&request.provider)
+    .bind(&provider_idempotency_key)
     .bind(&order.currency)
     .bind(order.total_amount)
     .bind(&idempotency_scope)
@@ -235,6 +242,7 @@ pub async fn create_payment_attempt(
         attempt_id: attempt.id,
         order_reference: request.order_reference,
         provider: attempt.provider,
+        provider_idempotency_key: attempt.provider_idempotency_key,
         currency: attempt.currency,
         amount: attempt.amount,
         status: attempt.status,
