@@ -478,8 +478,8 @@ async fn create_order_pix(
         ));
     };
 
-    let order: Option<(String, String)> = sqlx::query_as(
-        "SELECT currency, status
+    let order: Option<(String, String, i64)> = sqlx::query_as(
+        "SELECT currency, status, total_amount
            FROM commerce_orders
           WHERE order_reference = $1
             AND integration_id = $2
@@ -494,7 +494,7 @@ async fn create_order_pix(
         tracing::error!(%error, "Pix order lookup failed");
         api_error(StatusCode::SERVICE_UNAVAILABLE, "orders_unavailable")
     })?;
-    let Some((currency, order_status)) = order else {
+    let Some((currency, order_status, order_amount)) = order else {
         return Err(api_error(StatusCode::NOT_FOUND, "order_not_found"));
     };
     if order_status != "pending_payment" {
@@ -505,6 +505,19 @@ async fn create_order_pix(
             StatusCode::UNPROCESSABLE_ENTITY,
             "zpay_pix_requires_brl_order",
         ));
+    }
+    if order_amount < 200 {
+        return Err(api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "zpay_pix_minimum_amount_not_met",
+        ));
+    }
+    if request.payer_name.trim().is_empty()
+        || request.payer_name.len() > 120
+        || request.description.trim().is_empty()
+        || request.description.len() > 200
+    {
+        return Err(api_error(StatusCode::BAD_REQUEST, "invalid_pix_request"));
     }
 
     let attempt = create_payment_attempt(
