@@ -249,12 +249,13 @@ pub async fn reconcile_mpt_payment_attempts(
             AND reservation.idempotency_scope = 'commerce-order:' || order_row.id::text
             AND reservation.idempotency_key = 'payment:' || attempt.id::text
           WHERE attempt.provider = 'mipoint'
+            AND attempt.currency = 'MPT'
             AND attempt.status IN ('pending', 'processing')
             AND (
                 reservation.status IN ('committed', 'expired', 'released')
                 OR (
                     reservation.id IS NULL
-                    AND attempt.created_at <= now() - ($2::bigint * interval '1 minute')
+                    AND attempt.created_at <= now() - make_interval(mins => $2::int)
                 )
             )
           ORDER BY attempt.created_at, attempt.id
