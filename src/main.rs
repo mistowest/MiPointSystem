@@ -4,6 +4,7 @@ mod db;
 pub mod history;
 mod http;
 pub mod identity;
+pub mod orders;
 pub mod integrations;
 pub mod reconciliation;
 pub mod reservations;
