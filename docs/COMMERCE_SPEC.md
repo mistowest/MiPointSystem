@@ -64,7 +64,7 @@ Commerce must not treat a browser redirect, client callback, or unverified webho
 
 - BRL payments are confirmed only by the payment adapter after provider authentication/signature validation and authoritative status verification.
 - MPT payments use the Core wallet purchase operation or reservation lifecycle. A completed reservation is the debit confirmation; a pending reservation is not payment.
-- Payment attempts have provider-neutral IDs and idempotency keys, with provider-specific identifiers stored separately. The internal foundation snapshots the order currency/amount, allows one active attempt per order, and protects provider references from replacement.
+- Payment attempts have provider-neutral IDs and idempotency keys, with provider-specific identifiers stored separately. The internal foundation snapshots the order currency/amount, persists a stable provider idempotency key before any outbound request, allows one active attempt per order, and protects provider references from replacement.
 - Provider events are append-only, deduplicated by provider event ID, payload-hashed (raw payloads are not retained), and processed idempotently. Only a provider adapter that has verified the signature and authoritative provider status may call the internal verified-event service.
 - Late success after a failed/cancelled attempt or a closed order is recorded for manual review; it must not silently mark the order paid. The payment foundation has no public HTTP route and does not yet integrate with Z.PAY or another provider.
 - Payment amount and currency must match the immutable order total exactly before the order can become paid.
