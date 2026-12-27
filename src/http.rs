@@ -115,6 +115,7 @@ struct OrderPixResponse {
     currency: String,
     copy_paste: Option<String>,
     qr_code_base64: Option<String>,
+    qr_code_url: Option<String>,
     replayed: bool,
 }
 
@@ -604,6 +605,7 @@ async fn create_order_pix(
         currency: "BRL".to_owned(),
         copy_paste: payment.copy_paste,
         qr_code_base64: payment.qr_code_base64,
+        qr_code_url: payment.qr_code_url,
         replayed: attempt.replayed,
     }))
 }
