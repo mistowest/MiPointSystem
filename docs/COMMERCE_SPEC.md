@@ -70,7 +70,7 @@ Commerce must not treat a browser redirect, client callback, or unverified webho
 - Payment amount and currency must match the immutable order total exactly before the order can become paid.
 - Provider credentials are deployment secrets and must never be stored in catalog/order rows or logs.
 
-The current Z.PAY adapter creates and retrieves Pix charges through the provider API, uses a persisted provider idempotency key across uncertain retries, and accepts payment.created, payment.paid, payment.failed, and payment.expired events only after signature and snapshot validation. Provider settlement timing, fee accounting, refunds, chargebacks, and MPT checkout remain outside this implementation.
+The current Z.PAY adapter creates and retrieves Pix charges through the provider API, uses a persisted provider idempotency key across uncertain retries, and accepts payment.created, payment.paid, payment.failed, and payment.expired events only after signature and snapshot validation. Production and sandbox attempts use separate provider namespaces and webhook secrets. Sandbox events additionally require X-ZPay-Sandbox: 1, a sandbox. event prefix, and livemode=false. Pix amounts are constrained to the provider's documented R$ 2–R$ 2,000 range; provider expiry cancels the attempt but does not automatically cancel the order. Provider settlement timing, fee accounting, refunds, chargebacks, and MPT checkout remain outside this implementation.
 
 ## 5. Entitlements and fulfillment
 
