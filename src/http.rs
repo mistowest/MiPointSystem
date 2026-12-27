@@ -1717,4 +1717,32 @@ mod tests {
         pool.close().await;
     }
 
+
+    #[tokio::test]
+    async fn zpay_webhook_route_is_public_and_fails_closed_without_secret() {
+        if std::env::var("ZPAY_WEBHOOK_SECRET").is_ok() {
+            return;
+        }
+        let Ok(database_url) = std::env::var("TEST_DATABASE_URL") else {
+            return;
+        };
+        let pool = PgPool::connect(&database_url)
+            .await
+            .expect("connect database");
+        let app = router(pool.clone());
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/webhooks/zpay")
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .expect("build public webhook request"),
+            )
+            .await
+            .expect("execute public webhook request");
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        pool.close().await;
+    }
+
 }
