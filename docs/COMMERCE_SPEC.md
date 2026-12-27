@@ -1,6 +1,6 @@
 # Commerce Domain Specification
 
-**Status:** Proposed technical contract; no commerce endpoints or financial mutations are enabled by this document.  
+**Status:** Order creation API implemented; payment, fulfillment, and entitlement mutations are not enabled.  
 **Scope:** Catalog, orders, payment linkage, fulfillment, and entitlements in MiPointSystem.
 
 ## 1. Domain boundaries
@@ -35,13 +35,13 @@ Catalog write endpoints must remain unavailable until an administrative authoriz
 
 ## 3. Orders and order snapshots
 
-An order is an immutable commercial agreement once checkout begins. It contains:
+An order is an immutable commercial agreement once checkout begins. The initial POST /v1/orders endpoint creates only a pending_payment order; it does not confirm payment, reserve inventory, or mutate a wallet or ledger. It contains:
 - Stable order UUID and unique human-readable order reference.
 - Customer identity resolved through the authenticated integration's configured platform.
 - Currency and integer total.
 - Immutable line snapshots (SKU, product name, quantity, unit price, line total, and fulfillment kind).
 - Idempotency scope/key and canonical request hash.
-- Creation, expiry, and lifecycle timestamps.
+- Creation, optional expiry, and lifecycle timestamps.
 
 The first implementation should support one currency per order. Mixed BRL/MPT carts are prohibited until an explicit conversion and accounting policy is approved.
 
@@ -56,7 +56,7 @@ Proposed order states:
 - refund_pending: a refund has been requested and is awaiting provider confirmation.
 - refunded: refund is authoritatively confirmed.
 
-A timeout is not proof of payment failure. Expired pending orders may be cancelled only after the payment domain confirms there is no successful payment. Duplicate or out-of-order provider events must not move an order backwards.
+A timeout is not proof of payment failure. Expired pending orders may be cancelled only after the payment domain confirms there is no successful payment. Duplicate or out-of-order provider events must not move an order backwards. The initial order-creation stage leaves expires_at unset because the pending-order expiration and late-payment policy has not yet been approved; no automatic cancellation worker is enabled.
 
 ## 4. Payment boundary
 
@@ -112,7 +112,7 @@ No automated refund or entitlement-revocation endpoint should be enabled until t
 ## 8. Implementation sequence
 
 1. [x] Add catalog product and versioned offer schema, constraints, and scoped read-only active catalog API.
-2. Add order creation with immutable snapshots and idempotency, without claiming payment success.
+2. [x] Add scoped order creation with immutable catalog snapshots and idempotency, without claiming payment success.
 3. Add provider-neutral payment attempts and verified event inbox.
 4. Integrate MPT checkout using the existing reservation lifecycle and BRL checkout through a separately reviewed provider adapter.
 5. Add idempotent fulfillment jobs and entitlement records.
