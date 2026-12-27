@@ -240,7 +240,7 @@ impl ZPayClient {
             .send()
             .await
             .map_err(|_| ZPayError::OutcomeUnknown)?;
-        self.parse_payment_response(response).await
+        self.parse_payment_response(response, true).await
     }
 
     /// Retrieves an existing payment after a retry or an uncertain create
@@ -265,7 +265,7 @@ impl ZPayClient {
             .headers(self.auth_headers())
             .send()
             .await?;
-        self.parse_payment_response(response).await
+        self.parse_payment_response(response, false).await
     }
 
     pub fn provider_key(&self) -> &str {
@@ -286,6 +286,7 @@ impl ZPayClient {
     async fn parse_payment_response(
         &self,
         response: reqwest::Response,
+        require_qr: bool,
     ) -> Result<ZPayPayment, ZPayError> {
         let status = response.status();
         if !status.is_success() {
@@ -300,7 +301,8 @@ impl ZPayClient {
         if parsed.payment_id.trim().is_empty() || parsed.status.trim().is_empty() {
             return Err(ZPayError::InvalidResponse);
         }
-        if parsed.status == "pending"
+        if require_qr
+            && parsed.status == "pending"
             && parsed.copy_paste.is_none()
             && parsed.qr_code_base64.is_none()
             && parsed.qr_code_url.is_none()
@@ -619,7 +621,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retrieves_existing_payment_by_provider_reference() {
+    async fn retrieves_pending_payment_without_qr_fields() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
 
@@ -646,7 +648,7 @@ mod tests {
             assert!(request.starts_with("get /api/v1/sandbox/payments/mock-payment "));
             assert!(request.contains("client-id: client-id"));
             assert!(request.contains("client-secret: client-secret"));
-            let body = r#"{"paymentId":"mock-payment","status":"paid","amount":24.50}"#;
+            let body = r#"{"paymentId":"mock-payment","status":"pending","amount":24.50}"#;
             let response = format!(
                 "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
                 body.len(),
@@ -670,7 +672,7 @@ mod tests {
             .await
             .expect("retrieve provider payment");
         assert_eq!(payment.payment_id, "mock-payment");
-        assert_eq!(payment.status, "paid");
+        assert_eq!(payment.status, "pending");
         assert_eq!(payment.amount_cents, Some(2450));
         server.await.expect("mock provider server completed");
     }
