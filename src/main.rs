@@ -73,6 +73,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
+    match zpay::ZPayClient::from_env() {
+        Ok(Some(client)) => {
+            let zpay_pool = pool.clone();
+            tokio::spawn(async move {
+                let mut interval = tokio::time::interval(Duration::from_secs(30));
+                loop {
+                    interval.tick().await;
+                    match zpay::reconcile_zpay_payment_attempts(&zpay_pool, &client, 100).await {
+                        Ok(reconciled) if reconciled > 0 => {
+                            info!(reconciled, "reconciled Z.PAY payment attempts")
+                        }
+                        Ok(_) => {}
+                        Err(reconciliation_error) => {
+                            error!(
+                                error = %reconciliation_error,
+                                "Z.PAY payment reconciliation failed"
+                            )
+                        }
+                    }
+                }
+            });
+        }
+        Ok(None) => {}
+        Err(configuration_error) => {
+            error!(
+                error = %configuration_error,
+                "Z.PAY reconciliation worker is disabled by invalid configuration"
+            );
+        }
+    }
+
     let reconciliation_pool = pool.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(60));

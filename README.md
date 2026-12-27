@@ -22,7 +22,7 @@ MiPointSystem is the source of truth for identities, wallets, accounting, paymen
 - Wallet purchase reservations hold bucket-specific funds for two minutes by default; only committed reservations post to the ledger, while cancelled or expired holds release availability.
 - The read-only catalog API exposes active products and published, versioned BRL/MPT offers to integrations with `catalog:read`.
 - The scoped `POST /v1/orders` API creates pending-payment orders with immutable product/offer snapshots, one currency per order, checked integer totals, and idempotent replay; it does not confirm payment or reserve inventory.
-- BRL Pix checkout is available through the Z.PAY adapter for integrations with `payments:write`; each attempt snapshots the order total and persists a stable provider idempotency key before the remote request. The adapter enforces the provider's R$ 2–R$ 2,000 Pix range and supports production and isolated sandbox credentials.
+- BRL Pix checkout is available through the Z.PAY adapter for integrations with `payments:write`; each attempt snapshots the order total and persists a stable provider idempotency key before the remote request. The adapter enforces the provider's R$ 2–R$ 2,000 Pix range, supports production and isolated sandbox credentials, and polls pending/recently failed attempts to recover missed webhooks and detect late success.
 - The public `POST /v1/webhooks/zpay` endpoint verifies timestamped HMAC-SHA256 signatures before accepting payment events. Sandbox events use a separate secret, `X-ZPay-Sandbox: 1`, `sandbox.` event names, and `livemode: false`. Duplicate events are idempotent, raw webhook payloads are not stored, and amount/currency must match the order snapshot before an order becomes paid.
 - Uncertain provider request outcomes are retried with the same persisted idempotency key. Late or conflicting success events are held for manual review instead of silently reopening a closed order.
 - PostgreSQL integration harness for core ledger invariants.
@@ -76,7 +76,7 @@ The service applies pending SQLx migrations on startup.
 - `GET http://localhost:3000/v1/orders/{order_reference}` (`orders:read` scope required; returns immutable line snapshots and current order/payment-attempt statuses, scoped to the creating integration and platform)
 - `POST http://localhost:3000/v1/orders/{order_reference}/pix` (`payments:write` scope required; requires `payer_name` and `idempotency_key`; `description` is optional; creates or retrieves the same Z.PAY Pix charge on retries)
 - `POST http://localhost:3000/v1/orders/{order_reference}/mpt` (`payments:write` scope required; requires `idempotency_key`; atomically reserves and commits MPT using promotional, earned, then purchased balances)
-- `POST http://localhost:3000/v1/webhooks/zpay` (public provider callback; requires valid Z.PAY timestamp, event, algorithm, and HMAC signature headers)
+- `POST http://localhost:3000/v1/webhooks/zpay` (public provider callback; requires valid Z.PAY timestamp, event, and HMAC signature headers)
 - `GET http://localhost:3000/v1/wallet?external_user_id=<platform-user-id>` (`wallet:read` scope required)
 - `GET http://localhost:3000/v1/wallet/history?external_user_id=<platform-user-id>&limit=20` (`wallet:read` scope required)
 - `POST http://localhost:3000/v1/wallet/purchases` (`wallet:write` scope required; requires `external_user_id`, positive integer `amount`, `description`, and `idempotency_key` in JSON)
@@ -108,7 +108,7 @@ docker compose up --build
 3. Versioned API contracts and scope enforcement for financial routes.
 4. Rewards and economy rules.
 5. Catalog, orders, payment adapters and entitlements.
-6. [x] Z.PAY Pix adapter, signed webhook processing, and MPT checkout reconciliation; remaining provider operations and accounting are pending.
+6. [x] Z.PAY Pix adapter, signed webhooks, provider-status reconciliation, and MPT checkout reconciliation; remaining provider operations and accounting are pending.
 7. Audit checkpoints, operational hardening and Dokploy deployment.
 
 ## Security

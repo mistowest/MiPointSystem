@@ -4,7 +4,14 @@ use hmac::{Hmac, Mac};
 use reqwest::{Client, StatusCode, Url};
 use serde::Deserialize;
 use sha2::Sha256;
+use sqlx::{FromRow, PgPool};
 use thiserror::Error;
+use uuid::Uuid;
+
+use crate::payments::{
+    PaymentError, RecordVerifiedPaymentEvent, VerifiedPaymentEventKind,
+    record_verified_payment_event,
+};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -29,6 +36,21 @@ pub struct ZPayPayment {
     pub qr_code_base64: Option<String>,
     pub qr_code_url: Option<String>,
     pub amount_cents: Option<i64>,
+}
+
+#[derive(Debug, Error)]
+pub enum ZPayReconciliationError {
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+    #[error(transparent)]
+    Payment(#[from] PaymentError),
+}
+
+#[derive(FromRow)]
+struct ZPayReconciliationCandidate {
+    attempt_id: Uuid,
+    provider_reference: String,
+    amount: i64,
 }
 
 #[derive(Debug, Error)]
@@ -218,7 +240,7 @@ impl ZPayClient {
             .send()
             .await
             .map_err(|_| ZPayError::OutcomeUnknown)?;
-        self.parse_payment_response(response).await
+        self.parse_payment_response(response, true).await
     }
 
     /// Retrieves an existing payment after a retry or an uncertain create
@@ -243,7 +265,7 @@ impl ZPayClient {
             .headers(self.auth_headers())
             .send()
             .await?;
-        self.parse_payment_response(response).await
+        self.parse_payment_response(response, false).await
     }
 
     pub fn provider_key(&self) -> &str {
@@ -264,6 +286,7 @@ impl ZPayClient {
     async fn parse_payment_response(
         &self,
         response: reqwest::Response,
+        require_qr: bool,
     ) -> Result<ZPayPayment, ZPayError> {
         let status = response.status();
         if !status.is_success() {
@@ -278,7 +301,8 @@ impl ZPayClient {
         if parsed.payment_id.trim().is_empty() || parsed.status.trim().is_empty() {
             return Err(ZPayError::InvalidResponse);
         }
-        if parsed.status == "pending"
+        if require_qr
+            && parsed.status == "pending"
             && parsed.copy_paste.is_none()
             && parsed.qr_code_base64.is_none()
             && parsed.qr_code_url.is_none()
@@ -328,6 +352,104 @@ pub fn verify_webhook_signature(
     mac.verify_slice(&signature_bytes)
         .map_err(|_| WebhookVerificationError::SignatureMismatch)
 }
+
+pub async fn reconcile_zpay_payment_attempts(
+    pool: &PgPool,
+    client: &ZPayClient,
+    batch_size: i64,
+) -> Result<u64, ZPayReconciliationError> {
+    let candidates: Vec<ZPayReconciliationCandidate> = sqlx::query_as(
+        "WITH candidates AS (
+             SELECT id
+               FROM commerce_payment_attempts
+              WHERE provider = $1
+                AND currency = 'BRL'
+                AND provider_reference IS NOT NULL
+                AND (
+                    status IN ('pending', 'processing')
+                    OR (
+                        status IN ('failed', 'cancelled')
+                        AND updated_at >= now() - interval '24 hours'
+                    )
+                )
+                AND (
+                    provider_last_checked_at IS NULL
+                    OR provider_last_checked_at <= now() - CASE
+                        WHEN status IN ('pending', 'processing') THEN interval '30 seconds'
+                        ELSE interval '5 minutes'
+                    END
+                )
+              ORDER BY COALESCE(provider_last_checked_at, created_at), created_at, id
+              LIMIT $2
+              FOR UPDATE SKIP LOCKED
+         )
+         UPDATE commerce_payment_attempts AS attempt
+            SET provider_last_checked_at = now()
+           FROM candidates
+          WHERE attempt.id = candidates.id
+         RETURNING attempt.id AS attempt_id, attempt.provider_reference, attempt.amount",
+    )
+    .bind(client.provider_key())
+    .bind(batch_size.clamp(1, 500))
+    .fetch_all(pool)
+    .await?;
+
+    let mut reconciled = 0_u64;
+    for candidate in candidates {
+        let payment = match client.get_payment(&candidate.provider_reference).await {
+            Ok(payment) => payment,
+            Err(error) => {
+                tracing::warn!(
+                    attempt_id = %candidate.attempt_id,
+                    error = %error,
+                    "Z.PAY payment status lookup failed"
+                );
+                continue;
+            }
+        };
+
+        if payment.payment_id != candidate.provider_reference
+            || payment.amount_cents != Some(candidate.amount)
+        {
+            tracing::warn!(
+                attempt_id = %candidate.attempt_id,
+                "Z.PAY payment status did not match the stored payment snapshot"
+            );
+            continue;
+        }
+
+        let (kind, status) = match payment.status.as_str() {
+            "paid" | "succeeded" => (VerifiedPaymentEventKind::Succeeded, "paid"),
+            "failed" => (VerifiedPaymentEventKind::Failed, "failed"),
+            "expired" | "cancelled" => (VerifiedPaymentEventKind::Cancelled, "expired"),
+            _ => continue,
+        };
+        let payload = format!(
+            "zpay-status-sync:{}:{}:BRL:{}",
+            payment.payment_id, status, candidate.amount
+        )
+        .into_bytes();
+        let event = record_verified_payment_event(
+            pool,
+            RecordVerifiedPaymentEvent {
+                attempt_id: candidate.attempt_id,
+                provider: client.provider_key().to_owned(),
+                provider_event_id: format!("sync:{}:{status}", payment.payment_id),
+                kind,
+                currency: "BRL".to_owned(),
+                amount: candidate.amount,
+                payload,
+            },
+        )
+        .await?;
+        if !event.replayed {
+            reconciled += 1;
+        }
+    }
+
+    Ok(reconciled)
+}
+
 #[cfg(test)]
 pub(crate) fn encode_hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
@@ -496,6 +618,63 @@ mod tests {
             verify_webhook_signature(secret, timestamp, "00", body, 1_800_000_000),
             Err(WebhookVerificationError::InvalidSignature)
         );
+    }
+
+    #[tokio::test]
+    async fn retrieves_pending_payment_without_qr_fields() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock provider");
+        let address = listener.local_addr().expect("read mock provider address");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept provider request");
+            let mut request = Vec::new();
+            let mut chunk = [0_u8; 1024];
+            loop {
+                let read = stream
+                    .read(&mut chunk)
+                    .await
+                    .expect("read provider request");
+                assert!(read > 0);
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
+            assert!(request.starts_with("get /api/v1/sandbox/payments/mock-payment "));
+            assert!(request.contains("client-id: client-id"));
+            assert!(request.contains("client-secret: client-secret"));
+            let body = r#"{"paymentId":"mock-payment","status":"pending","amount":24.50}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream
+                .write_all(response.as_bytes())
+                .await
+                .expect("write provider response");
+        });
+
+        let client = ZPayClient::new(
+            "client-id".to_owned(),
+            "client-secret".to_owned(),
+            format!("http://{address}/api/v1/sandbox"),
+            Some("https://shop.example.test/v1/webhooks/zpay".to_owned()),
+        )
+        .expect("build mock sandbox client");
+        let payment = client
+            .get_payment("mock-payment")
+            .await
+            .expect("retrieve provider payment");
+        assert_eq!(payment.payment_id, "mock-payment");
+        assert_eq!(payment.status, "pending");
+        assert_eq!(payment.amount_cents, Some(2450));
+        server.await.expect("mock provider server completed");
     }
 
     #[tokio::test]
