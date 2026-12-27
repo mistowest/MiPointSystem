@@ -24,7 +24,7 @@ ALTER TABLE integration_api_keys
 CREATE TABLE commerce_orders (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     order_reference TEXT NOT NULL UNIQUE
-        CHECK (order_reference ~ '^ORD-[A-F0-9]{32},
+        CHECK (order_reference ~ '^ORD-[A-F0-9]{32}' AND length(order_reference) = 36),
     integration_id UUID NOT NULL REFERENCES integration_clients(id),
     user_id UUID NOT NULL REFERENCES users(id),
     platform TEXT NOT NULL CHECK (platform ~ '^[a-z0-9_-]{2,32}$'),
@@ -284,5 +284,64 @@ CREATE TRIGGER commerce_order_lines_reject_truncate
 BEFORE TRUNCATE ON commerce_order_lines
 FOR EACH STATEMENT
 EXECUTE FUNCTION ledger_reject_mutation();
+
+
+CREATE FUNCTION commerce_order_assert_total()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $commerce_order_total$
+DECLARE
+    target_order_id UUID;
+    expected_total BIGINT;
+    expected_currency TEXT;
+    line_count BIGINT;
+    actual_total NUMERIC;
+    currency_count BIGINT;
+    actual_currency TEXT;
+BEGIN
+    IF TG_TABLE_NAME = 'commerce_orders' THEN
+        target_order_id := NEW.id;
+    ELSE
+        target_order_id := NEW.order_id;
+    END IF;
+
+    SELECT total_amount, currency
+      INTO expected_total, expected_currency
+      FROM commerce_orders
+     WHERE id = target_order_id;
+
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+
+    SELECT count(*), COALESCE(sum(line_total::numeric), 0),
+           count(DISTINCT currency), min(currency)
+      INTO line_count, actual_total, currency_count, actual_currency
+      FROM commerce_order_lines
+     WHERE order_id = target_order_id;
+
+    IF line_count = 0
+       OR actual_total <> expected_total::numeric
+       OR currency_count <> 1
+       OR actual_currency <> expected_currency THEN
+        RAISE EXCEPTION 'commerce order lines do not match order total and currency'
+            USING ERRCODE = '23514';
+    END IF;
+
+    RETURN NULL;
+END;
+$commerce_order_total$;
+
+CREATE CONSTRAINT TRIGGER commerce_orders_total_check
+AFTER INSERT ON commerce_orders
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW
+EXECUTE FUNCTION commerce_order_assert_total();
+
+CREATE CONSTRAINT TRIGGER commerce_order_lines_total_check
+AFTER INSERT ON commerce_order_lines
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW
+EXECUTE FUNCTION commerce_order_assert_total();
 
 COMMIT;
