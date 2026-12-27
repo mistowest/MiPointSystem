@@ -268,12 +268,11 @@ fn canonical_request(request: &CreateOrder) -> String {
     );
     for line in &request.lines {
         canonical.push_str(&format!(
-            "{}:{}:{}:{}:{};",
+            "{}:{}:{}:{};",
             line.sku.len(),
             line.sku,
             line.offer_version,
-            line.quantity,
-            line.sku.len() + line.offer_version as usize
+            line.quantity
         ));
     }
     canonical
