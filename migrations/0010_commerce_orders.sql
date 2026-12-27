@@ -54,6 +54,10 @@ CREATE INDEX idx_commerce_orders_pending
     ON commerce_orders(created_at, id)
     WHERE status = 'pending_payment';
 
+ALTER TABLE catalog_offers
+    ADD CONSTRAINT catalog_offers_snapshot_reference_unique
+    UNIQUE (id, product_id, version, currency, amount);
+
 CREATE TABLE commerce_order_lines (
     order_id UUID NOT NULL REFERENCES commerce_orders(id),
     line_number SMALLINT NOT NULL CHECK (line_number > 0),
@@ -69,8 +73,8 @@ CREATE TABLE commerce_order_lines (
     unit_amount BIGINT NOT NULL CHECK (unit_amount > 0),
     line_total BIGINT NOT NULL CHECK (line_total > 0),
     PRIMARY KEY (order_id, line_number),
-    FOREIGN KEY (offer_id, product_id)
-        REFERENCES catalog_offers(id, product_id),
+    FOREIGN KEY (offer_id, product_id, offer_version_snapshot, currency, unit_amount)
+        REFERENCES catalog_offers(id, product_id, version, currency, amount),
     CHECK (line_total::numeric = unit_amount::numeric * quantity::numeric)
 );
 
