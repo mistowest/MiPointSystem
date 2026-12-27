@@ -577,13 +577,29 @@ async fn create_order_pix(
         attempt.amount,
         &payment,
     )
-        .await
-        .map_err(payment_api_error)?;
+    .await
+    .map_err(payment_api_error)?;
+    let attempt_status: String =
+        sqlx::query_scalar("SELECT status FROM commerce_payment_attempts WHERE id = $1")
+            .bind(attempt.attempt_id)
+            .fetch_one(&state.db)
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "payment status lookup failed");
+                api_error(StatusCode::SERVICE_UNAVAILABLE, "payments_unavailable")
+            })?;
+    let response_status = match attempt_status.as_str() {
+        "succeeded" => "paid",
+        "failed" => "failed",
+        "cancelled" => "expired",
+        "manual_review" => "manual_review",
+        _ => payment.status.as_str(),
+    };
 
     Ok(Json(OrderPixResponse {
         order_reference,
         payment_id: payment.payment_id,
-        status: payment.status,
+        status: response_status.to_owned(),
         amount: format!("{}.{:02}", attempt.amount / 100, attempt.amount % 100),
         currency: "BRL".to_owned(),
         copy_paste: payment.copy_paste,
