@@ -969,7 +969,7 @@ mod tests {
         )
         .await
         .expect("create catalog reader integration");
-        let sku = format!("CAT-{}", &suffix[..12]);
+        let sku = format!("CAT-{}", &suffix[..12].to_ascii_uppercase());
         let product_id: Uuid = sqlx::query_scalar(
             "INSERT INTO catalog_products (sku, name, description, product_kind, status)
              VALUES ($1, 'Published test product', 'Catalog API fixture', 'digital', 'active')
