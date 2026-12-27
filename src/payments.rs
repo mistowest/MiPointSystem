@@ -50,6 +50,8 @@ pub struct RecordVerifiedPaymentEvent {
     pub provider: String,
     pub provider_event_id: String,
     pub kind: VerifiedPaymentEventKind,
+    pub currency: String,
+    pub amount: i64,
     /// Raw provider payload is hashed in PostgreSQL and never persisted/logged.
     pub payload: Vec<u8>,
 }
@@ -82,6 +84,10 @@ pub enum PaymentError {
     IdempotencyConflict,
     #[error("provider event identifier was reused with a different payload")]
     EventConflict,
+    #[error("verified payment event currency does not match the order")]
+    CurrencyMismatch,
+    #[error("verified payment event amount does not match the order")]
+    AmountMismatch,
     #[error(transparent)]
     Database(#[from] sqlx::Error),
 }
@@ -108,6 +114,8 @@ struct ExistingAttemptRow {
 struct AttemptStateRow {
     order_id: Uuid,
     provider: String,
+    currency: String,
+    amount: i64,
     status: String,
     order_status: String,
 }
@@ -352,8 +360,8 @@ pub async fn record_verified_payment_event(
     }
 
     let attempt = sqlx::query_as::<_, AttemptStateRow>(
-        "SELECT attempt.order_id, attempt.provider, attempt.status,
-                orders.status AS order_status
+        "SELECT attempt.order_id, attempt.provider, attempt.currency, attempt.amount,
+                attempt.status, orders.status AS order_status
            FROM commerce_payment_attempts AS attempt
            JOIN commerce_orders AS orders ON orders.id = attempt.order_id
           WHERE attempt.id = $1
@@ -366,6 +374,12 @@ pub async fn record_verified_payment_event(
 
     if attempt.provider != request.provider {
         return Err(PaymentError::ProviderMismatch);
+    }
+    if attempt.currency != request.currency {
+        return Err(PaymentError::CurrencyMismatch);
+    }
+    if attempt.amount != request.amount {
+        return Err(PaymentError::AmountMismatch);
     }
 
     let mut next_status = attempt.status.clone();
@@ -494,6 +508,8 @@ fn validate_event_request(request: &RecordVerifiedPaymentEvent) -> Result<(), Pa
         || request.provider_event_id.trim().is_empty()
         || request.provider_event_id.len() > 200
         || request.provider_event_id.chars().any(char::is_whitespace)
+        || !matches!(request.currency.as_str(), "BRL" | "MPT")
+        || request.amount <= 0
         || request.payload.is_empty()
         || request.payload.len() > 1_048_576
     {
@@ -527,6 +543,8 @@ mod tests {
             provider: "zpay".to_owned(),
             provider_event_id: "evt-001".to_owned(),
             kind: VerifiedPaymentEventKind::Succeeded,
+            currency: "BRL".to_owned(),
+            amount: 1000,
             payload: b"verified provider payload".to_vec(),
         };
         assert!(validate_event_request(&event).is_ok());
@@ -675,6 +693,8 @@ mod tests {
             provider: "zpay".to_owned(),
             provider_event_id: format!("evt-success-{suffix}"),
             kind: VerifiedPaymentEventKind::Succeeded,
+            currency: "BRL".to_owned(),
+            amount: 2450,
             payload: format!("verified-success-{suffix}").into_bytes(),
         };
         let applied = record_verified_payment_event(&pool, event.clone())
@@ -709,6 +729,8 @@ mod tests {
             provider: "zpay".to_owned(),
             provider_event_id: format!("evt-success-{suffix}"),
             kind: VerifiedPaymentEventKind::Failed,
+            currency: "BRL".to_owned(),
+            amount: 2450,
             payload: format!("verified-success-{suffix}").into_bytes(),
         };
         assert!(matches!(
@@ -734,6 +756,8 @@ mod tests {
                 provider: "zpay".to_owned(),
                 provider_event_id: format!("evt-failed-{suffix}"),
                 kind: VerifiedPaymentEventKind::Failed,
+                currency: "BRL".to_owned(),
+                amount: 2450,
                 payload: b"verified failure".to_vec(),
             },
         )
@@ -748,6 +772,8 @@ mod tests {
                 provider: "zpay".to_owned(),
                 provider_event_id: format!("evt-late-success-{suffix}"),
                 kind: VerifiedPaymentEventKind::Succeeded,
+                currency: "BRL".to_owned(),
+                amount: 2450,
                 payload: b"verified late success".to_vec(),
             },
         )
