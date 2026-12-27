@@ -2493,8 +2493,8 @@ mod tests {
             CreateOrder {
                 integration_id: integration.integration_id,
                 user_id: identity.user_id,
-                platform,
-                external_user_id,
+                platform: platform.clone(),
+                external_user_id: external_user_id.clone(),
                 idempotency_key: format!("mpt-insufficient-order-{suffix}"),
                 lines: vec![CreateOrderLine {
                     sku: insufficient_sku,
