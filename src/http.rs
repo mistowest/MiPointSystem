@@ -764,6 +764,8 @@ fn zpay_api_error(error: ZPayError) -> (StatusCode, Json<ApiErrorResponse>) {
         }
         ZPayError::InvalidBaseUrl
         | ZPayError::MissingCredentials
+        | ZPayError::MissingWebhookUrl
+        | ZPayError::InvalidWebhookUrl
         | ZPayError::InvalidCredentials => {
             api_error(StatusCode::SERVICE_UNAVAILABLE, "payment_provider_unavailable")
         }
