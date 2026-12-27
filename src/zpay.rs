@@ -112,10 +112,7 @@ impl ZPayClient {
         let parsed = Url::parse(&base_url).map_err(|_| ZPayError::InvalidBaseUrl)?;
         let local_http = parsed.scheme() == "http"
             && matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "::1"));
-        let official_host = matches!(
-            parsed.host_str(),
-            Some("zpaysolution.com" | "zpayapi.app")
-        );
+        let official_host = matches!(parsed.host_str(), Some("zpaysolution.com" | "zpayapi.app"));
         let api_path = matches!(
             parsed.path().trim_end_matches('/'),
             "/api/v1" | "/api/v1/sandbox" | "/api/v2" | "/api/v2/sandbox"
@@ -157,9 +154,7 @@ impl ZPayClient {
         let client_secret = reqwest::header::HeaderValue::try_from(client_secret.as_str())
             .map_err(|_| ZPayError::InvalidCredentials)?;
 
-        let client = Client::builder()
-            .timeout(Duration::from_secs(30))
-            .build()?;
+        let client = Client::builder().timeout(Duration::from_secs(30)).build()?;
         Ok(Self {
             client,
             base_url: base_url.trim_end_matches('/').to_owned(),
@@ -193,7 +188,8 @@ impl ZPayClient {
         }
 
         let amount = format!("{}.{:02}", amount_cents / 100, amount_cents % 100);
-        let payer_name = serde_json::to_string(payer_name).map_err(|_| ZPayError::InvalidRequest)?;
+        let payer_name =
+            serde_json::to_string(payer_name).map_err(|_| ZPayError::InvalidRequest)?;
         let description =
             serde_json::to_string(description).map_err(|_| ZPayError::InvalidRequest)?;
         let idempotency_key = serde_json::to_string(provider_idempotency_key)
@@ -231,8 +227,8 @@ impl ZPayClient {
         {
             return Err(ZPayError::InvalidRequest);
         }
-        let mut url =
-            Url::parse(&format!("{}/payments/", self.base_url)).map_err(|_| ZPayError::InvalidBaseUrl)?;
+        let mut url = Url::parse(&format!("{}/payments/", self.base_url))
+            .map_err(|_| ZPayError::InvalidBaseUrl)?;
         url.path_segments_mut()
             .map_err(|_| ZPayError::InvalidBaseUrl)?
             .pop_if_empty()
@@ -270,7 +266,10 @@ impl ZPayClient {
         if !status.is_success() {
             return Err(ZPayError::HttpStatus(status));
         }
-        let body = response.bytes().await.map_err(|_| ZPayError::OutcomeUnknown)?;
+        let body = response
+            .bytes()
+            .await
+            .map_err(|_| ZPayError::OutcomeUnknown)?;
         let parsed: PaymentResponse =
             serde_json::from_slice(&body).map_err(|_| ZPayError::InvalidResponse)?;
         if parsed.payment_id.trim().is_empty() || parsed.status.trim().is_empty() {
@@ -283,7 +282,11 @@ impl ZPayClient {
         {
             return Err(ZPayError::InvalidResponse);
         }
-        let amount_cents = parsed.amount.as_ref().map(parse_brl_amount_cents).transpose()?;
+        let amount_cents = parsed
+            .amount
+            .as_ref()
+            .map(parse_brl_amount_cents)
+            .transpose()?;
         Ok(ZPayPayment {
             payment_id: parsed.payment_id,
             status: parsed.status,
@@ -356,7 +359,9 @@ pub fn parse_brl_amount_cents(value: &serde_json::Number) -> Result<i64, ZPayErr
     {
         return Err(ZPayError::InvalidResponse);
     }
-    let whole = whole.parse::<i64>().map_err(|_| ZPayError::InvalidResponse)?;
+    let whole = whole
+        .parse::<i64>()
+        .map_err(|_| ZPayError::InvalidResponse)?;
     let fraction = if fraction.len() == 1 {
         format!("{fraction}0")
     } else {
@@ -377,9 +382,15 @@ mod tests {
     #[test]
     fn formats_brl_as_exact_integer_cents() {
         let amount = serde_json::json!(24.5);
-        assert_eq!(parse_brl_amount_cents(amount.as_number().unwrap()).unwrap(), 2450);
+        assert_eq!(
+            parse_brl_amount_cents(amount.as_number().unwrap()).unwrap(),
+            2450
+        );
         let minimum = serde_json::json!(2);
-        assert_eq!(parse_brl_amount_cents(minimum.as_number().unwrap()).unwrap(), 200);
+        assert_eq!(
+            parse_brl_amount_cents(minimum.as_number().unwrap()).unwrap(),
+            200
+        );
     }
 
     #[test]
@@ -493,10 +504,15 @@ mod tests {
             let mut request = Vec::new();
             let mut chunk = [0_u8; 1024];
             let expected_length = loop {
-                let read = stream.read(&mut chunk).await.expect("read provider request");
+                let read = stream
+                    .read(&mut chunk)
+                    .await
+                    .expect("read provider request");
                 assert!(read > 0);
                 request.extend_from_slice(&chunk[..read]);
-                if let Some(header_end) = request.windows(4).position(|window| window == b"\r\n\r\n") {
+                if let Some(header_end) =
+                    request.windows(4).position(|window| window == b"\r\n\r\n")
+                {
                     let headers = String::from_utf8_lossy(&request[..header_end]);
                     let content_length = headers
                         .lines()
@@ -516,10 +532,19 @@ mod tests {
                 .position(|window| window == b"\r\n\r\n")
                 .expect("request headers");
             let headers = String::from_utf8_lossy(&request[..header_end]);
-            let body = String::from_utf8_lossy(&request[header_end + 4..header_end + 4 + expected_length]);
+            let body =
+                String::from_utf8_lossy(&request[header_end + 4..header_end + 4 + expected_length]);
             assert!(headers.starts_with("POST /api/v1/sandbox/payments HTTP/1.1"));
-            assert!(headers.to_ascii_lowercase().contains("client-id: client-id"));
-            assert!(headers.to_ascii_lowercase().contains("client-secret: client-secret"));
+            assert!(
+                headers
+                    .to_ascii_lowercase()
+                    .contains("client-id: client-id")
+            );
+            assert!(
+                headers
+                    .to_ascii_lowercase()
+                    .contains("client-secret: client-secret")
+            );
             assert!(body.contains(r#""amount":24.50"#));
             assert!(body.contains(r#""idempotencyKey":"mpt-stable-attempt""#));
             assert!(body.contains(r#""webhookUrl":"https://shop.example.test/v1/webhooks/zpay""#));
