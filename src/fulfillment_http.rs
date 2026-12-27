@@ -1,7 +1,7 @@
 use axum::{
     Json, Router,
     body::Body,
-    extract::{DefaultBodyLimit, Extension, Path, State},
+    extract::{DefaultBodyLimit, Extension, Path, Query, State},
     http::{Request, StatusCode, header::AUTHORIZATION},
     middleware::{self, Next},
     response::Response,
@@ -119,7 +119,7 @@ async fn get_task_order(
     State(pool): State<PgPool>,
     Extension(integration): Extension<AuthenticatedIntegration>,
     Path(task_id): Path<Uuid>,
-    Json(request): Json<WorkerIdentityRequest>,
+    Query(request): Query<WorkerIdentityRequest>,
 ) -> Result<Json<FulfillmentOrder>, (StatusCode, Json<ApiError>)> {
     require_scope(&integration, IntegrationScope::FulfillmentRead)?;
     let order = load_fulfillment_order(
