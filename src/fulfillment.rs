@@ -269,7 +269,7 @@ pub async fn complete_fulfillment_task(
     let mut tx = pool.begin().await?;
     let task = sqlx::query_as::<_, CompletionRow>(
         "SELECT task.order_id, task.status, task.locked_by, task.delivery_reference,
-                (task.locked_until > now()) AS lease_valid
+                COALESCE(task.locked_until > now(), false) AS lease_valid
            FROM commerce_fulfillment_tasks AS task
           WHERE task.id = $1
           FOR UPDATE",
@@ -508,7 +508,39 @@ mod tests {
         assert_eq!(claimed[0].order_reference, order.order_reference);
         assert_eq!(claimed[0].attempt_count, 1);
 
-        let payload = load_fulfillment_order(&pool, claimed[0].task_id, "worker-a")
+        sqlx::query(
+            "UPDATE commerce_fulfillment_tasks
+                SET locked_until = now() - interval '1 second'
+              WHERE id = $1",
+        )
+        .bind(claimed[0].task_id)
+        .execute(&pool)
+        .await
+        .expect("expire worker lease");
+
+        assert!(matches!(
+            load_fulfillment_order(&pool, claimed[0].task_id, "worker-a").await,
+            Err(FulfillmentError::LeaseNotOwned)
+        ));
+        assert!(matches!(
+            retry_fulfillment_task(&pool, claimed[0].task_id, "worker-a", 30).await,
+            Err(FulfillmentError::LeaseNotOwned)
+        ));
+
+        let reclaimed = claim_fulfillment_tasks(
+            &pool,
+            integration.integration_id,
+            "worker-b",
+            10,
+            60,
+        )
+        .await
+        .expect("reclaim expired fulfillment lease");
+        assert_eq!(reclaimed.len(), 1);
+        assert_eq!(reclaimed[0].task_id, claimed[0].task_id);
+        assert_eq!(reclaimed[0].attempt_count, 2);
+
+        let payload = load_fulfillment_order(&pool, reclaimed[0].task_id, "worker-b")
             .await
             .expect("load immutable fulfillment order");
         assert_eq!(payload.total_amount, 3980);
@@ -519,8 +551,8 @@ mod tests {
 
         let completed = complete_fulfillment_task(
             &pool,
-            claimed[0].task_id,
-            "worker-a",
+            reclaimed[0].task_id,
+            "worker-b",
             "delivery-reference-001",
         )
         .await
@@ -528,8 +560,8 @@ mod tests {
         assert!(!completed.replayed);
         let replay = complete_fulfillment_task(
             &pool,
-            claimed[0].task_id,
-            "worker-a",
+            reclaimed[0].task_id,
+            "worker-b",
             "delivery-reference-001",
         )
         .await
@@ -538,8 +570,8 @@ mod tests {
         assert!(matches!(
             complete_fulfillment_task(
                 &pool,
-                claimed[0].task_id,
-                "worker-a",
+                reclaimed[0].task_id,
+                "worker-b",
                 "different-delivery-reference",
             )
             .await,
