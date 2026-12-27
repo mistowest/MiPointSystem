@@ -2637,3 +2637,4 @@ mod tests {
         assert_eq!(worker_attempt_status, "succeeded");
         pool.close().await;
     }
+}
