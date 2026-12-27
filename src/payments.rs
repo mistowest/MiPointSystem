@@ -825,6 +825,7 @@ mod tests {
         assert_eq!(
             replay,
             PaymentAttemptReceipt {
+                provider_reference: Some(provider_reference.clone()),
                 replayed: true,
                 ..first.clone()
             }
