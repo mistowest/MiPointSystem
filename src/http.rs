@@ -631,7 +631,6 @@ async fn get_commerce_order(
     }))
 }
 
-
 async fn create_order_mpt_payment(
     State(state): State<AppState>,
     Extension(integration): Extension<AuthenticatedIntegration>,
@@ -2638,5 +2637,3 @@ mod tests {
         assert_eq!(worker_attempt_status, "succeeded");
         pool.close().await;
     }
-
-}
