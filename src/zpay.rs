@@ -276,6 +276,13 @@ impl ZPayClient {
         if parsed.payment_id.trim().is_empty() || parsed.status.trim().is_empty() {
             return Err(ZPayError::InvalidResponse);
         }
+        if parsed.status == "pending"
+            && parsed.copy_paste.is_none()
+            && parsed.qr_code_base64.is_none()
+            && parsed.qr_code_url.is_none()
+        {
+            return Err(ZPayError::InvalidResponse);
+        }
         let amount_cents = parsed.amount.as_ref().map(parse_brl_amount_cents).transpose()?;
         Ok(ZPayPayment {
             payment_id: parsed.payment_id,
