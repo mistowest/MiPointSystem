@@ -513,6 +513,13 @@ async fn create_order_pix(
             order_reference: order_reference.clone(),
             provider: "zpay".to_owned(),
             idempotency_key: request.idempotency_key,
+            request_context: format!(
+                "payer_name:{}:{}:description:{}:{}",
+                request.payer_name.len(),
+                request.payer_name,
+                request.description.len(),
+                request.description
+            ),
         },
     )
     .await
