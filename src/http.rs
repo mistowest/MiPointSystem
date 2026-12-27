@@ -1278,7 +1278,9 @@ mod tests {
                     .uri("/v1/orders")
                     .header(AUTHORIZATION, format!("Bearer {}", no_scope.token))
                     .header("content-type", "application/json")
-                    .body(Body::from("{}"))
+                    .body(Body::from(
+                        r#"{"external_user_id":"scope-test-user","idempotency_key":"scope-test-order","lines":[{"sku":"HTTP-ORDER-TEST","offer_version":1,"quantity":1}]}"#,
+                    ))
                     .expect("build forbidden order request"),
             )
             .await
