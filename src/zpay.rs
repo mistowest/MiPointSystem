@@ -329,7 +329,6 @@ pub fn verify_webhook_signature(
         .map_err(|_| WebhookVerificationError::SignatureMismatch)
 }
 
-
 #[cfg(test)]
 pub(crate) fn encode_hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
