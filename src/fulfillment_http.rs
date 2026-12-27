@@ -230,4 +230,103 @@ mod tests {
         assert!(!object.contains_key("integration_id"));
         assert!(!object.contains_key("user_id"));
     }
+
+    #[tokio::test]
+    async fn fulfillment_routes_enforce_independent_scopes() {
+        use axum::http::{Method, Request, header::CONTENT_TYPE};
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+
+        let Ok(database_url) = std::env::var("TEST_DATABASE_URL") else {
+            return;
+        };
+        let pool = PgPool::connect(&database_url)
+            .await
+            .expect("connect test database");
+
+        let write_denied = crate::integrations::create_integration(
+            &pool,
+            crate::integrations::CreateIntegration {
+                name: "Fulfillment scope test".to_owned(),
+                platform: format!("fulfill-{}", Uuid::new_v4().simple()),
+                scopes: vec![IntegrationScope::WalletRead],
+                expires_at: None,
+            },
+        )
+        .await
+        .expect("create integration without fulfillment scopes");
+
+        let response = router(pool.clone())
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/v1/fulfillment/tasks")
+                    .header(CONTENT_TYPE, "application/json")
+                    .header(
+                        AUTHORIZATION,
+                        format!("Bearer {}", write_denied.token),
+                    )
+                    .body(Body::from(
+                        r#"{"worker_id":"scope-test-worker","batch_size":1,"lease_seconds":60}"#,
+                    ))
+                    .expect("build claim request"),
+            )
+            .await
+            .expect("call fulfillment claim route");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let body = response
+            .into_body()
+            .collect()
+            .await
+            .expect("read forbidden response")
+            .to_bytes();
+        let error: serde_json::Value =
+            serde_json::from_slice(&body).expect("decode forbidden response");
+        assert_eq!(error["error"], "insufficient_scope");
+
+        let read_allowed = crate::integrations::create_integration(
+            &pool,
+            crate::integrations::CreateIntegration {
+                name: "Fulfillment read scope test".to_owned(),
+                platform: format!("fulfill-{}", Uuid::new_v4().simple()),
+                scopes: vec![IntegrationScope::FulfillmentRead],
+                expires_at: None,
+            },
+        )
+        .await
+        .expect("create read-only fulfillment integration");
+
+        let response = router(pool.clone())
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(format!(
+                        "/v1/fulfillment/tasks/{}?worker_id=scope-test-worker",
+                        Uuid::new_v4()
+                    ))
+                    .header(AUTHORIZATION, format!("Bearer {}", read_allowed.token))
+                    .body(Body::empty())
+                    .expect("build snapshot request"),
+            )
+            .await
+            .expect("call fulfillment snapshot route");
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+
+        let response = router(pool.clone())
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/v1/fulfillment/tasks")
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"worker_id":"anonymous","batch_size":1,"lease_seconds":60}"#,
+                    ))
+                    .expect("build unauthenticated request"),
+            )
+            .await
+            .expect("call unauthenticated fulfillment route");
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        pool.close().await;
+    }
 }
