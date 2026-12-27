@@ -197,3 +197,37 @@ fn map_fulfillment_error(error: FulfillmentError) -> (StatusCode, Json<ApiError>
 fn api_error(status: StatusCode, error: &'static str) -> (StatusCode, Json<ApiError>) {
     (status, Json(ApiError { error }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+
+    #[test]
+    fn task_response_omits_internal_database_identifiers() {
+        let task = FulfillmentTask {
+            task_id: Uuid::new_v4(),
+            order_id: Uuid::new_v4(),
+            order_reference: "MPT-ORDER-001".to_owned(),
+            integration_id: Uuid::new_v4(),
+            user_id: Uuid::new_v4(),
+            platform: "discord".to_owned(),
+            external_user_id: "customer-001".to_owned(),
+            attempt_count: 1,
+            locked_until: Utc::now(),
+        };
+
+        let value = serde_json::to_value(task).expect("serialize fulfillment task");
+        let object = value.as_object().expect("task response object");
+
+        assert!(object.contains_key("task_id"));
+        assert!(object.contains_key("order_reference"));
+        assert!(object.contains_key("platform"));
+        assert!(object.contains_key("external_user_id"));
+        assert!(object.contains_key("attempt_count"));
+        assert!(object.contains_key("locked_until"));
+        assert!(!object.contains_key("order_id"));
+        assert!(!object.contains_key("integration_id"));
+        assert!(!object.contains_key("user_id"));
+    }
+}
