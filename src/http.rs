@@ -1227,8 +1227,8 @@ mod tests {
             .await
             .expect("collect created order response")
             .to_bytes();
-        let created_text = String::from_utf8(created_body.to_vec())
-            .expect("order response is UTF-8");
+        let created_text =
+            String::from_utf8(created_body.to_vec()).expect("order response is UTF-8");
         assert!(created_text.contains(r#""currency":"BRL""#));
         assert!(created_text.contains(r#""total_amount":"3180""#));
         assert!(created_text.contains(r#""status":"pending_payment""#));
@@ -1286,5 +1286,4 @@ mod tests {
         assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
         pool.close().await;
     }
-
 }
