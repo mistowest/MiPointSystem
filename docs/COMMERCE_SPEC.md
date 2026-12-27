@@ -1,6 +1,6 @@
 # Commerce Domain Specification
 
-**Status:** Order creation, Z.PAY Pix checkout, signed webhooks, and reservation-backed MPT checkout implemented; fulfillment, refunds, and entitlement mutations remain disabled.  
+**Status:** Order creation, Z.PAY Pix checkout, signed webhooks, reservation-backed MPT checkout, and a durable fulfillment task outbox/worker handoff implemented; automatic product delivery, entitlement records, refunds, and entitlement mutations remain disabled.  
 **Scope:** Catalog, orders, payment linkage, fulfillment, and entitlements in MiPointSystem.
 
 ## 1. Domain boundaries
@@ -89,6 +89,10 @@ The initial entitlement model should support a generic grant record and typed me
 
 Fulfillment workers must claim work safely under concurrency. Payment confirmation and entitlement creation must be recoverable across process restarts; do not rely on an in-memory task or a single HTTP request to finish delivery.
 
+The current implementation adds a durable `commerce_fulfillment_tasks` outbox row in the same database transaction that accepts a verified payment and transitions its order to `paid`. The unique order constraint makes enqueue idempotent. A worker claims tasks with an integration-scoped lease using `FOR UPDATE SKIP LOCKED`; expired leases can be reclaimed. Worker IDs must be unique per concurrently running worker process. Snapshot loading holds a row-level share lock on the leased task for the duration of the read transaction, preventing lease reclamation between authorization and loading order lines. Workers load only immutable order-line snapshots while holding an active lease, then complete the task and transition the order to `fulfilled` atomically. Completion replays with the same delivery reference are idempotent; a different reference is rejected. Failed attempts can be returned to the queue with a bounded retry delay.
+
+This is a generic handoff mechanism, not an automatic delivery integration. No worker is currently started by the service, no entitlement is created, no secret delivery material is stored, and the authenticated integration worker API is exposed through dedicated fulfillment scopes; no administrative override is available. A downstream adapter must use the stable task UUID as its own idempotency key and enforce its own authorization and secret-handling requirements.
+
 ## 6. Refunds, reversals, and revocation
 
 Refund confirmation and entitlement revocation are separate facts.
@@ -117,7 +121,7 @@ No automated refund or entitlement-revocation endpoint should be enabled until t
 3. [x] Add internal provider-neutral payment attempts and verified event inbox.
 4. [x] Add Z.PAY Pix charge creation, retry-safe provider idempotency, signed webhook processing, scoped order status reads, and provider-status reconciliation.
 5. [x] Integrate MPT checkout using the existing wallet reservation lifecycle; do not treat a Z.PAY Pix payment as an MPT wallet credit.
-6. Add idempotent fulfillment jobs and entitlement records.
+6. [~] Add durable idempotent fulfillment task outbox and leased worker handoff; automatic delivery and entitlement records remain pending.
 7. Add refund/dispute workflows only after product-specific revocation and accounting policies are approved.
 
 Each stage must include PostgreSQL invariant tests, service tests for concurrency/idempotency, scoped HTTP tests, and CI validation on the final commit.

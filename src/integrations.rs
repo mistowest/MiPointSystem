@@ -16,6 +16,8 @@ pub enum IntegrationScope {
     CatalogRead,
     OrdersCreate,
     OrdersRead,
+    FulfillmentRead,
+    FulfillmentWrite,
 }
 
 impl IntegrationScope {
@@ -31,6 +33,8 @@ impl IntegrationScope {
             Self::CatalogRead => "catalog:read",
             Self::OrdersCreate => "orders:create",
             Self::OrdersRead => "orders:read",
+            Self::FulfillmentRead => "fulfillment:read",
+            Self::FulfillmentWrite => "fulfillment:write",
         }
     }
 }
@@ -345,6 +349,8 @@ fn parse_scope(value: &str) -> Result<IntegrationScope, IntegrationAuthError> {
         "catalog:read" => Ok(IntegrationScope::CatalogRead),
         "orders:create" => Ok(IntegrationScope::OrdersCreate),
         "orders:read" => Ok(IntegrationScope::OrdersRead),
+        "fulfillment:read" => Ok(IntegrationScope::FulfillmentRead),
+        "fulfillment:write" => Ok(IntegrationScope::FulfillmentWrite),
         _ => Err(IntegrationAuthError::InvalidScopes),
     }
 }
@@ -363,6 +369,27 @@ mod tests {
             validate_scopes(&[IntegrationScope::IdentityRead, IntegrationScope::WalletRead])
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn fulfillment_scopes_round_trip_and_remain_independent() {
+        assert_eq!(
+            IntegrationScope::FulfillmentRead.as_str(),
+            "fulfillment:read"
+        );
+        assert_eq!(
+            IntegrationScope::FulfillmentWrite.as_str(),
+            "fulfillment:write"
+        );
+        assert!(matches!(
+            parse_scope("fulfillment:read"),
+            Ok(IntegrationScope::FulfillmentRead)
+        ));
+        assert!(matches!(
+            parse_scope("fulfillment:write"),
+            Ok(IntegrationScope::FulfillmentWrite)
+        ));
+        assert!(parse_scope("fulfillment:admin").is_err());
     }
 
     #[tokio::test]

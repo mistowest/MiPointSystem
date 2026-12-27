@@ -25,6 +25,7 @@ MiPointSystem is the source of truth for identities, wallets, accounting, paymen
 - BRL Pix checkout is available through the Z.PAY adapter for integrations with `payments:write`; each attempt snapshots the order total and persists a stable provider idempotency key before the remote request. The adapter enforces the provider's R$ 2–R$ 2,000 Pix range, supports production and isolated sandbox credentials, and polls pending/recently failed attempts to recover missed webhooks and detect late success.
 - The public `POST /v1/webhooks/zpay` endpoint verifies timestamped HMAC-SHA256 signatures before accepting payment events. Sandbox events use a separate secret, `X-ZPay-Sandbox: 1`, `sandbox.` event names, and `livemode: false`. Duplicate events are idempotent, raw webhook payloads are not stored, and amount/currency must match the order snapshot before an order becomes paid.
 - Uncertain provider request outcomes are retried with the same persisted idempotency key. Late or conflicting success events are held for manual review instead of silently reopening a closed order.
+- Verified BRL and MPT payment success now enqueues one durable fulfillment task transactionally. Integration-scoped workers can claim leased tasks, read immutable order snapshots, retry failed work, and complete fulfillment idempotently; automatic delivery and entitlement APIs are not yet enabled.
 - PostgreSQL integration harness for core ledger invariants.
 - Non-root Docker runtime with an HTTP readiness healthcheck.
 - Docker image and Compose deployment baseline.
@@ -33,7 +34,7 @@ The scoped `POST /v1/wallet/purchases` endpoint is available to integrations wit
 
 ## Commerce design
 
-The catalog, order, payment, fulfillment, and entitlement boundaries are documented in [docs/COMMERCE_SPEC.md](docs/COMMERCE_SPEC.md). Order creation is enabled for integrations with `orders:create`. Z.PAY Pix checkout is enabled for integrations with `payments:write` when server-side credentials are configured. MPT checkout now uses the Core's two-minute wallet reservation lifecycle and promotional → earned → purchased consumption order. Fulfillment, entitlements, refunds, and administrative catalog mutations remain pending.
+The catalog, order, payment, fulfillment, and entitlement boundaries are documented in [docs/COMMERCE_SPEC.md](docs/COMMERCE_SPEC.md). Order creation is enabled for integrations with `orders:create`. Z.PAY Pix checkout is enabled for integrations with `payments:write` when server-side credentials are configured. MPT checkout now uses the Core's two-minute wallet reservation lifecycle and promotional → earned → purchased consumption order. The durable fulfillment outbox and leased worker handoff are implemented; automatic product delivery, entitlements, refunds, and administrative catalog mutations remain pending. The authenticated worker endpoints and their `fulfillment:read` / `fulfillment:write` scopes are documented in [docs/FULFILLMENT_API.md](docs/FULFILLMENT_API.md).
 
 ## Ledger design
 

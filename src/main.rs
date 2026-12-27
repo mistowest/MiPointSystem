@@ -1,6 +1,8 @@
 pub mod catalog;
 mod config;
 mod db;
+pub mod fulfillment;
+pub mod fulfillment_http;
 pub mod history;
 mod http;
 pub mod identity;
@@ -139,7 +141,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    let app = http::router(pool);
+    let fulfillment_api = fulfillment_http::router(pool.clone());
+    let app = http::router(pool).merge(fulfillment_api);
     let address = SocketAddr::new(settings.host, settings.port);
     let listener = TcpListener::bind(address).await?;
 
