@@ -74,6 +74,10 @@ pub enum PaymentError {
     AttemptNotFound,
     #[error("payment provider does not match the attempt")]
     ProviderMismatch,
+    #[error("payment provider reference cannot be replaced")]
+    ProviderReferenceConflict,
+    #[error("payment attempt is not pending or processing")]
+    AttemptNotPayable,
     #[error("idempotency key was already used with a different request")]
     IdempotencyConflict,
     #[error("provider event identifier was reused with a different payload")]
@@ -228,6 +232,65 @@ pub async fn create_payment_attempt(
         status: attempt.status,
         replayed: false,
     })
+}
+
+/// Attach the remote provider reference exactly once after a provider adapter
+/// has successfully created the remote payment. Replays with the same reference
+/// are safe; replacing a reference is rejected.
+pub async fn attach_provider_reference(
+    pool: &PgPool,
+    attempt_id: Uuid,
+    provider: &str,
+    provider_reference: &str,
+) -> Result<(), PaymentError> {
+    if !(2..=32).contains(&provider.len())
+        || !provider
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_".contains(&byte))
+        || provider_reference.trim().is_empty()
+        || provider_reference.len() > 200
+        || provider_reference.chars().any(char::is_whitespace)
+    {
+        return Err(PaymentError::InvalidRequest);
+    }
+
+    let mut tx = pool.begin().await?;
+    let row: Option<(String, Option<String>, String)> = sqlx::query_as(
+        "SELECT provider, provider_reference, status
+           FROM commerce_payment_attempts
+          WHERE id = $1
+          FOR UPDATE",
+    )
+    .bind(attempt_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (stored_provider, current_reference, status) =
+        row.ok_or(PaymentError::AttemptNotFound)?;
+    if stored_provider != provider {
+        return Err(PaymentError::ProviderMismatch);
+    }
+
+    match current_reference {
+        Some(current) if current == provider_reference => {
+            tx.commit().await?;
+            Ok(())
+        }
+        Some(_) => Err(PaymentError::ProviderReferenceConflict),
+        None if matches!(status.as_str(), "pending" | "processing") => {
+            sqlx::query(
+                "UPDATE commerce_payment_attempts
+                    SET provider_reference = $2, updated_at = now()
+                  WHERE id = $1",
+            )
+            .bind(attempt_id)
+            .bind(provider_reference)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(())
+        }
+        None => Err(PaymentError::AttemptNotPayable),
+    }
 }
 
 /// Records an event only after a provider adapter has verified its signature
