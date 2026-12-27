@@ -13,20 +13,24 @@ Start with the [documentation index](docs/README.md). The complete reference is 
 ### Foundations
 - [System overview](docs/OVERVIEW.md) — purpose, terminology, scope and status.
 - [Architecture](docs/ARCHITECTURE.md) — components, boundaries and request lifecycle.
+- [Data model](docs/DATA-MODEL.md) — actual PostgreSQL entities, constraints and projections.
 - [Identity and wallets](docs/IDENTITY-AND-WALLETS.md) — users, platform identities, wallet model and balance buckets.
 - [Accounting and ledger](docs/LEDGER.md) — double-entry accounting primitives, projections and invariants.
 - [Security](docs/SECURITY.md) — trust boundaries, secrets and operational requirements.
 
 ### Business domains and integrations
 - [API reference](docs/API.md) — current HTTP routes and intended API contract.
+- [Examples](docs/EXAMPLES.md) — current health/readiness requests and labeled future-flow sketches.
 - [Platform integrations](docs/INTEGRATIONS.md) — integration boundary, identity mapping and client responsibilities.
 - [Transactions and reservations](docs/TRANSACTIONS.md) — spending priority, reservation lifecycle, idempotency and reversals.
+- [State machines](docs/STATE-MACHINES.md) — persisted status constraints and future lifecycle contracts.
 - [Rewards](docs/REWARDS.md) — Treasury separation, 7% budget policy and grant controls.
 - [Payments](docs/PAYMENTS.md) — provider validation, webhooks and reconciliation.
 - [Commerce](docs/COMMERCE.md) — catalog, orders, checkout and fulfillment.
 
 ### Operations and project status
 - [Operations](docs/OPERATIONS.md) — local development, Docker, migrations and production checklist.
+- [Decision register](docs/DECISIONS.md) — confirmed rules and unresolved business decisions.
 - [Glossary](docs/GLOSSARY.md) — MiPoint terminology.
 - [Roadmap and implementation status](docs/ROADMAP.md) — what exists on main, what is in development, and what remains planned.
 
