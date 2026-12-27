@@ -12,6 +12,7 @@ pub struct CreatePaymentAttempt {
     pub order_reference: String,
     pub provider: String,
     pub idempotency_key: String,
+    pub request_context: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,6 +21,7 @@ pub struct PaymentAttemptReceipt {
     pub order_reference: String,
     pub provider: String,
     pub provider_idempotency_key: String,
+    pub provider_reference: Option<String>,
     pub currency: String,
     pub amount: i64,
     pub status: String,
@@ -106,6 +108,7 @@ struct ExistingAttemptRow {
     id: Uuid,
     provider: String,
     provider_idempotency_key: String,
+    provider_reference: Option<String>,
     currency: String,
     amount: i64,
     status: String,
@@ -162,12 +165,17 @@ pub async fn create_payment_attempt(
     .ok_or(PaymentError::OrderNotFound)?;
 
     let idempotency_scope = format!("order:{}", order.id);
-    let canonical_request =
-        format!(
-            "order:{}:provider:{}",
-            request.order_reference.len(),
-            request.order_reference
-        ) + &format!(":provider:{}:{}", request.provider.len(), request.provider);
+    let canonical_request = format!(
+        "order:{}:provider:{}:context:{}:{}",
+        request.order_reference.len(),
+        request.order_reference,
+        request.provider.len(),
+        request.provider,
+    ) + &format!(
+        ":{}:{}",
+        request.request_context.len(),
+        request.request_context
+    );
     let request_hash: Vec<u8> =
         sqlx::query_scalar("SELECT digest(convert_to($1, 'UTF8'), 'sha256')")
             .bind(&canonical_request)
@@ -175,7 +183,7 @@ pub async fn create_payment_attempt(
             .await?;
 
     let existing = sqlx::query_as::<_, ExistingAttemptRow>(
-        "SELECT id, provider, provider_idempotency_key, currency, amount, status, request_hash
+        "SELECT id, provider, provider_idempotency_key, provider_reference, currency, amount, status, request_hash
            FROM commerce_payment_attempts
           WHERE idempotency_scope = $1 AND idempotency_key = $2",
     )
@@ -194,6 +202,7 @@ pub async fn create_payment_attempt(
             order_reference: request.order_reference,
             provider: existing.provider,
             provider_idempotency_key: existing.provider_idempotency_key,
+            provider_reference: existing.provider_reference,
             currency: existing.currency,
             amount: existing.amount,
             status: existing.status,
@@ -224,7 +233,7 @@ pub async fn create_payment_attempt(
             (id, order_id, provider, provider_idempotency_key, currency, amount,
              idempotency_scope, idempotency_key, request_hash)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-         RETURNING id, provider, provider_idempotency_key, currency, amount, status, request_hash",
+         RETURNING id, provider, provider_idempotency_key, provider_reference, currency, amount, status, request_hash",
     )
     .bind(attempt_id)
     .bind(order.id)
@@ -244,11 +253,104 @@ pub async fn create_payment_attempt(
         order_reference: request.order_reference,
         provider: attempt.provider,
         provider_idempotency_key: attempt.provider_idempotency_key,
+        provider_reference: attempt.provider_reference,
         currency: attempt.currency,
         amount: attempt.amount,
         status: attempt.status,
         replayed: false,
     })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaymentAttemptLookup {
+    pub attempt_id: Uuid,
+    pub provider_reference: Option<String>,
+    pub provider_idempotency_key: String,
+    pub currency: String,
+    pub amount: i64,
+    pub status: String,
+}
+
+/// Resolves a provider webhook by its persisted idempotency key and/or remote
+/// payment reference. If both identifiers are supplied they must identify the
+/// same attempt.
+pub async fn find_payment_attempt_for_provider_event(
+    pool: &PgPool,
+    provider: &str,
+    provider_reference: Option<&str>,
+    provider_idempotency_key: Option<&str>,
+) -> Result<Option<PaymentAttemptLookup>, PaymentError> {
+    if !(2..=32).contains(&provider.len())
+        || !provider
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_".contains(&byte))
+        || provider_reference.is_none() && provider_idempotency_key.is_none()
+    {
+        return Err(PaymentError::InvalidRequest);
+    }
+
+    let by_reference = if let Some(reference) = provider_reference {
+        Some(
+            sqlx::query_as::<_, ExistingAttemptRow>(
+                "SELECT id, provider, provider_idempotency_key, provider_reference,
+                        currency, amount, status, request_hash
+                   FROM commerce_payment_attempts
+                  WHERE provider = $1 AND provider_reference = $2",
+            )
+            .bind(provider)
+            .bind(reference)
+            .fetch_optional(pool)
+            .await?,
+        )
+        .flatten()
+    } else {
+        None
+    };
+
+    let by_key = if let Some(key) = provider_idempotency_key {
+        Some(
+            sqlx::query_as::<_, ExistingAttemptRow>(
+                "SELECT id, provider, provider_idempotency_key, provider_reference,
+                        currency, amount, status, request_hash
+                   FROM commerce_payment_attempts
+                  WHERE provider = $1 AND provider_idempotency_key = $2",
+            )
+            .bind(provider)
+            .bind(key)
+            .fetch_optional(pool)
+            .await?,
+        )
+        .flatten()
+    } else {
+        None
+    };
+
+    if let (Some(reference_attempt), Some(key_attempt)) = (&by_reference, &by_key) {
+        if reference_attempt.id != key_attempt.id {
+            return Err(PaymentError::ProviderReferenceConflict);
+        }
+    }
+    let Some(attempt) = by_key.or(by_reference) else {
+        return Ok(None);
+    };
+    if provider_idempotency_key.is_some_and(|key| attempt.provider_idempotency_key != key)
+        || provider_reference.is_some_and(|reference| {
+            attempt
+                .provider_reference
+                .as_deref()
+                .is_some_and(|stored| stored != reference)
+        })
+    {
+        return Err(PaymentError::ProviderReferenceConflict);
+    }
+    Ok(Some(PaymentAttemptLookup {
+        attempt_id: attempt.id,
+        provider_reference: attempt.provider_reference,
+        provider_idempotency_key: attempt.provider_idempotency_key,
+        currency: attempt.currency,
+        amount: attempt.amount,
+        status: attempt.status,
+    }))
 }
 
 /// Attach the remote provider reference exactly once after a provider adapter
@@ -500,6 +602,8 @@ fn validate_attempt_request(request: &CreatePaymentAttempt) -> Result<(), Paymen
         || request.idempotency_key.trim().is_empty()
         || request.idempotency_key.len() > 128
         || request.idempotency_key.chars().any(char::is_whitespace)
+        || request.request_context.len() > 512
+        || request.request_context.contains('\0')
     {
         return Err(PaymentError::InvalidRequest);
     }
@@ -535,6 +639,7 @@ mod tests {
             order_reference: "ORD-00000000000040008000000000000070".to_owned(),
             provider: "zpay".to_owned(),
             idempotency_key: "attempt-001".to_owned(),
+            request_context: String::new(),
         };
         assert!(validate_attempt_request(&request).is_ok());
 
@@ -637,6 +742,7 @@ mod tests {
             order_reference: order_reference.clone(),
             provider: "zpay".to_owned(),
             idempotency_key: format!("attempt-{suffix}"),
+            request_context: String::new(),
         };
         let first = create_payment_attempt(&pool, request.clone())
             .await
@@ -653,11 +759,23 @@ mod tests {
                     order_reference: order_reference.clone(),
                     provider: "zpay".to_owned(),
                     idempotency_key: format!("second-attempt-{suffix}"),
+                    request_context: String::new(),
                 },
             )
             .await,
             Err(PaymentError::OrderNotPayable)
         ));
+        let early_webhook_lookup = find_payment_attempt_for_provider_event(
+            &pool,
+            "zpay",
+            Some("zpay-ref-not-attached-yet"),
+            Some(first.provider_idempotency_key.as_str()),
+        )
+        .await
+        .expect("resolve early webhook by provider idempotency key")
+        .expect("find early webhook payment attempt");
+        assert_eq!(early_webhook_lookup.attempt_id, first.attempt_id);
+        assert!(early_webhook_lookup.provider_reference.is_none());
         attach_provider_reference(
             &pool,
             first.attempt_id,
@@ -678,6 +796,28 @@ mod tests {
             attach_provider_reference(&pool, first.attempt_id, "zpay", "different-reference").await,
             Err(PaymentError::ProviderReferenceConflict)
         ));
+        let provider_reference = format!("zpay-ref-{suffix}");
+        let lookup = find_payment_attempt_for_provider_event(
+            &pool,
+            "zpay",
+            Some(provider_reference.as_str()),
+            Some(first.provider_idempotency_key.as_str()),
+        )
+        .await
+        .expect("resolve provider webhook identifiers")
+        .expect("find payment attempt");
+        assert_eq!(lookup.attempt_id, first.attempt_id);
+        assert_eq!(lookup.amount, 2450);
+        assert!(matches!(
+            find_payment_attempt_for_provider_event(
+                &pool,
+                "zpay",
+                Some(provider_reference.as_str()),
+                Some("mpt-wrong-attempt"),
+            )
+            .await,
+            Err(PaymentError::ProviderReferenceConflict)
+        ));
 
         let replay = create_payment_attempt(&pool, request.clone())
             .await
@@ -685,10 +825,17 @@ mod tests {
         assert_eq!(
             replay,
             PaymentAttemptReceipt {
+                provider_reference: Some(provider_reference.clone()),
                 replayed: true,
                 ..first.clone()
             }
         );
+        let mut conflicting_context = request.clone();
+        conflicting_context.request_context = "different-payer-context".to_owned();
+        assert!(matches!(
+            create_payment_attempt(&pool, conflicting_context).await,
+            Err(PaymentError::IdempotencyConflict)
+        ));
         let mut conflicting = request;
         conflicting.provider = "other-provider".to_owned();
         assert!(matches!(
@@ -786,6 +933,7 @@ mod tests {
                 order_reference: late_order.clone(),
                 provider: "zpay".to_owned(),
                 idempotency_key: format!("late-attempt-{suffix}"),
+                request_context: String::new(),
             },
         )
         .await

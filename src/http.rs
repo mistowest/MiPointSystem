@@ -1,8 +1,8 @@
 use axum::{
     Json, Router,
-    body::Body,
-    extract::{Extension, Path, Query, State},
-    http::{Request, StatusCode, header::AUTHORIZATION},
+    body::{Body, Bytes},
+    extract::{DefaultBodyLimit, Extension, Path, Query, State},
+    http::{HeaderMap, Request, StatusCode, header::AUTHORIZATION},
     middleware::{self, Next},
     response::Response,
     routing::{get, post},
@@ -19,16 +19,25 @@ use crate::integrations::{
     AuthenticatedIntegration, IntegrationAuthError, IntegrationScope, authenticate_integration,
 };
 use crate::orders::{CreateOrder, CreateOrderLine, OrderError, create_order};
+use crate::payments::{
+    CreatePaymentAttempt, PaymentError, RecordVerifiedPaymentEvent, VerifiedPaymentEventKind,
+    attach_provider_reference, create_payment_attempt, find_payment_attempt_for_provider_event,
+    record_verified_payment_event,
+};
 use crate::reservations::{
     PurchaseReservationError, ReserveWalletPurchase, complete_wallet_purchase_reservation,
     release_wallet_purchase_reservation, reserve_wallet_purchase,
 };
 use crate::transactions::{ApplyWalletPurchase, WalletTransactionError, apply_wallet_purchase};
 use crate::wallet::{WalletQueryError, get_wallet_balance_by_identity, get_wallet_by_identity};
+use crate::zpay::{ZPayClient, ZPayError, parse_brl_amount_cents, verify_webhook_signature};
 
 #[derive(Clone)]
 struct AppState {
     db: PgPool,
+    zpay: Option<ZPayClient>,
+    zpay_webhook_secret: Option<String>,
+    zpay_sandbox_webhook_secret: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -88,6 +97,77 @@ struct OrderResponse {
     total_amount: String,
     status: String,
     replayed: bool,
+}
+
+type OrderLineRow = (i16, String, String, String, i32, i32, i64, i64);
+
+#[derive(Serialize)]
+struct OrderLineResponse {
+    line_number: i16,
+    sku: String,
+    name: String,
+    product_kind: String,
+    offer_version: i32,
+    quantity: i32,
+    unit_amount: String,
+    line_total: String,
+}
+
+#[derive(Serialize)]
+struct OrderPaymentAttemptResponse {
+    provider: String,
+    status: String,
+    currency: String,
+    amount: String,
+    created_at: DateTime<Utc>,
+}
+
+#[derive(Serialize)]
+struct CommerceOrderDetailResponse {
+    order_reference: String,
+    currency: String,
+    total_amount: String,
+    status: String,
+    created_at: DateTime<Utc>,
+    lines: Vec<OrderLineResponse>,
+    payment_attempts: Vec<OrderPaymentAttemptResponse>,
+}
+
+#[derive(Deserialize)]
+struct OrderPixRequest {
+    payer_name: String,
+    description: Option<String>,
+    idempotency_key: String,
+}
+
+#[derive(Serialize)]
+struct OrderPixResponse {
+    order_reference: String,
+    payment_id: String,
+    status: String,
+    amount: String,
+    currency: String,
+    copy_paste: Option<String>,
+    qr_code_base64: Option<String>,
+    qr_code_url: Option<String>,
+    replayed: bool,
+}
+
+#[derive(Deserialize)]
+struct ZPayWebhookEnvelope {
+    event: String,
+    livemode: Option<bool>,
+    data: ZPayWebhookData,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ZPayWebhookData {
+    id: String,
+    status: String,
+    amount: serde_json::Number,
+    payment_method: Option<String>,
+    idempotency_key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -165,11 +245,34 @@ struct WalletHistoryResponse {
 }
 
 pub fn router(pool: PgPool) -> Router {
-    let state = AppState { db: pool.clone() };
+    let zpay = match ZPayClient::from_env() {
+        Ok(client) => client,
+        Err(error) => {
+            tracing::error!(%error, "Z.PAY configuration is invalid");
+            None
+        }
+    };
+    let zpay_webhook_secret = std::env::var("ZPAY_WEBHOOK_SECRET")
+        .ok()
+        .filter(|secret| !secret.trim().is_empty());
+    let zpay_sandbox_webhook_secret = std::env::var("ZPAY_SANDBOX_WEBHOOK_SECRET")
+        .ok()
+        .filter(|secret| !secret.trim().is_empty());
+    let state = AppState {
+        db: pool.clone(),
+        zpay,
+        zpay_webhook_secret,
+        zpay_sandbox_webhook_secret,
+    };
+    let public_api = Router::new()
+        .route("/webhooks/zpay", post(zpay_webhook))
+        .layer(DefaultBodyLimit::max(1_048_576));
     let protected_api = Router::new()
         .route("/integration", get(current_integration))
         .route("/catalog", get(published_catalog))
         .route("/orders", post(create_commerce_order))
+        .route("/orders/{order_reference}", get(get_commerce_order))
+        .route("/orders/{order_reference}/pix", post(create_order_pix))
         .route("/wallet", get(current_wallet))
         .route("/wallet/history", get(wallet_history))
         .route("/wallet/purchases", post(create_wallet_purchase))
@@ -190,7 +293,7 @@ pub fn router(pool: PgPool) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/ready", get(readiness))
-        .nest("/v1", protected_api)
+        .nest("/v1", protected_api.merge(public_api))
         .with_state(state)
         .layer(
             TraceLayer::new_for_http().make_span_with(|request: &Request<Body>| {
@@ -387,6 +490,512 @@ fn order_api_error(error: OrderError) -> (StatusCode, Json<ApiErrorResponse>) {
         OrderError::Database(error) => {
             tracing::error!(%error, "commerce order creation failed");
             api_error(StatusCode::SERVICE_UNAVAILABLE, "orders_unavailable")
+        }
+    }
+}
+
+async fn get_commerce_order(
+    State(state): State<AppState>,
+    Extension(integration): Extension<AuthenticatedIntegration>,
+    Path(order_reference): Path<String>,
+) -> Result<Json<CommerceOrderDetailResponse>, (StatusCode, Json<ApiErrorResponse>)> {
+    if integration
+        .require_scope(IntegrationScope::OrdersRead)
+        .is_err()
+    {
+        return Err(api_error(StatusCode::FORBIDDEN, "insufficient_scope"));
+    }
+    let Some(platform) = integration.platform.as_deref() else {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "integration_platform_not_configured",
+        ));
+    };
+
+    let order: Option<(Uuid, String, i64, String, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT id, currency, total_amount, status, created_at
+           FROM commerce_orders
+          WHERE order_reference = $1
+            AND integration_id = $2
+            AND platform = $3",
+    )
+    .bind(&order_reference)
+    .bind(integration.integration_id)
+    .bind(platform)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "commerce order lookup failed");
+        api_error(StatusCode::SERVICE_UNAVAILABLE, "orders_unavailable")
+    })?;
+    let Some((order_id, currency, total_amount, status, created_at)) = order else {
+        return Err(api_error(StatusCode::NOT_FOUND, "order_not_found"));
+    };
+
+    let line_rows: Vec<OrderLineRow> = sqlx::query_as(
+        "SELECT line_number, sku_snapshot, product_name_snapshot,
+                product_kind_snapshot, offer_version_snapshot, quantity,
+                unit_amount, line_total
+           FROM commerce_order_lines
+          WHERE order_id = $1
+          ORDER BY line_number",
+    )
+    .bind(order_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "commerce order lines lookup failed");
+        api_error(StatusCode::SERVICE_UNAVAILABLE, "orders_unavailable")
+    })?;
+
+    let payment_rows: Vec<(String, String, String, i64, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT provider, status, currency, amount, created_at
+           FROM commerce_payment_attempts
+          WHERE order_id = $1
+          ORDER BY created_at, id",
+    )
+    .bind(order_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "commerce payment attempts lookup failed");
+        api_error(StatusCode::SERVICE_UNAVAILABLE, "payments_unavailable")
+    })?;
+
+    Ok(Json(CommerceOrderDetailResponse {
+        order_reference,
+        currency,
+        total_amount: total_amount.to_string(),
+        status,
+        created_at,
+        lines: line_rows
+            .into_iter()
+            .map(
+                |(
+                    line_number,
+                    sku,
+                    name,
+                    product_kind,
+                    offer_version,
+                    quantity,
+                    unit_amount,
+                    line_total,
+                )| {
+                    OrderLineResponse {
+                        line_number,
+                        sku,
+                        name,
+                        product_kind,
+                        offer_version,
+                        quantity,
+                        unit_amount: unit_amount.to_string(),
+                        line_total: line_total.to_string(),
+                    }
+                },
+            )
+            .collect(),
+        payment_attempts: payment_rows
+            .into_iter()
+            .map(
+                |(provider, status, currency, amount, created_at)| OrderPaymentAttemptResponse {
+                    provider,
+                    status,
+                    currency,
+                    amount: amount.to_string(),
+                    created_at,
+                },
+            )
+            .collect(),
+    }))
+}
+
+async fn create_order_pix(
+    State(state): State<AppState>,
+    Extension(integration): Extension<AuthenticatedIntegration>,
+    Path(order_reference): Path<String>,
+    Json(request): Json<OrderPixRequest>,
+) -> Result<Json<OrderPixResponse>, (StatusCode, Json<ApiErrorResponse>)> {
+    if integration
+        .require_scope(IntegrationScope::PaymentsWrite)
+        .is_err()
+    {
+        return Err(api_error(StatusCode::FORBIDDEN, "insufficient_scope"));
+    }
+    let Some(platform) = integration.platform.as_deref() else {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "integration_platform_not_configured",
+        ));
+    };
+    let Some(zpay) = state.zpay.as_ref() else {
+        return Err(api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "payment_provider_unavailable",
+        ));
+    };
+
+    let order: Option<(String, i64)> = sqlx::query_as(
+        "SELECT currency, total_amount
+           FROM commerce_orders
+          WHERE order_reference = $1
+            AND integration_id = $2
+            AND platform = $3",
+    )
+    .bind(&order_reference)
+    .bind(integration.integration_id)
+    .bind(platform)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "Pix order lookup failed");
+        api_error(StatusCode::SERVICE_UNAVAILABLE, "orders_unavailable")
+    })?;
+    let Some((currency, order_amount)) = order else {
+        return Err(api_error(StatusCode::NOT_FOUND, "order_not_found"));
+    };
+    if currency != "BRL" {
+        return Err(api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "zpay_pix_requires_brl_order",
+        ));
+    }
+    if !(200..=200_000).contains(&order_amount) {
+        return Err(api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "zpay_pix_amount_out_of_range",
+        ));
+    }
+    let description = request
+        .description
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| format!("Pedido {order_reference}"));
+    if request.payer_name.trim().is_empty()
+        || request.payer_name.len() > 120
+        || description.len() > 200
+    {
+        return Err(api_error(StatusCode::BAD_REQUEST, "invalid_pix_request"));
+    }
+
+    let attempt = create_payment_attempt(
+        &state.db,
+        CreatePaymentAttempt {
+            order_reference: order_reference.clone(),
+            provider: zpay.provider_key().to_owned(),
+            idempotency_key: request.idempotency_key,
+            request_context: format!(
+                "payer_name:{}:{}:description:{}:{}",
+                request.payer_name.len(),
+                request.payer_name,
+                description.len(),
+                description
+            ),
+        },
+    )
+    .await
+    .map_err(payment_api_error)?;
+
+    let payment = if let Some(provider_reference) = attempt.provider_reference.as_deref() {
+        zpay.get_payment(provider_reference)
+            .await
+            .map_err(zpay_api_error)?
+    } else {
+        zpay.create_pix(
+            attempt.amount,
+            &request.payer_name,
+            &description,
+            &attempt.provider_idempotency_key,
+        )
+        .await
+        .map_err(zpay_api_error)?
+    };
+
+    attach_provider_reference(
+        &state.db,
+        attempt.attempt_id,
+        zpay.provider_key(),
+        &payment.payment_id,
+    )
+    .await
+    .map_err(payment_api_error)?;
+    apply_zpay_payment_status(
+        &state.db,
+        zpay.provider_key(),
+        attempt.attempt_id,
+        attempt.amount,
+        &payment,
+    )
+    .await
+    .map_err(payment_api_error)?;
+    let attempt_status: String =
+        sqlx::query_scalar("SELECT status FROM commerce_payment_attempts WHERE id = $1")
+            .bind(attempt.attempt_id)
+            .fetch_one(&state.db)
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "payment status lookup failed");
+                api_error(StatusCode::SERVICE_UNAVAILABLE, "payments_unavailable")
+            })?;
+    let response_status = match attempt_status.as_str() {
+        "succeeded" => "paid",
+        "failed" => "failed",
+        "cancelled" => "expired",
+        "manual_review" => "manual_review",
+        _ => payment.status.as_str(),
+    };
+
+    Ok(Json(OrderPixResponse {
+        order_reference,
+        payment_id: payment.payment_id,
+        status: response_status.to_owned(),
+        amount: format!("{}.{:02}", attempt.amount / 100, attempt.amount % 100),
+        currency: "BRL".to_owned(),
+        copy_paste: payment.copy_paste,
+        qr_code_base64: payment.qr_code_base64,
+        qr_code_url: payment.qr_code_url,
+        replayed: attempt.replayed,
+    }))
+}
+
+async fn zpay_webhook(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<StatusCode, StatusCode> {
+    let sandbox = headers
+        .get("x-zpay-sandbox")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value == "1");
+    let secret = if sandbox {
+        state.zpay_sandbox_webhook_secret.as_deref()
+    } else {
+        state.zpay_webhook_secret.as_deref()
+    };
+    let Some(secret) = secret else {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let timestamp = headers
+        .get("x-zpay-timestamp")
+        .and_then(|value| value.to_str().ok())
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let signature = headers
+        .get("x-zpay-signature")
+        .and_then(|value| value.to_str().ok())
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    if headers
+        .get("x-zpay-signature-alg")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|algorithm| !algorithm.eq_ignore_ascii_case("sha256"))
+    {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    verify_webhook_signature(secret, timestamp, signature, &body, Utc::now().timestamp())
+        .map_err(|_| StatusCode::UNAUTHORIZED)?;
+
+    let envelope: ZPayWebhookEnvelope =
+        serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let event_header = headers
+        .get("x-zpay-event")
+        .and_then(|value| value.to_str().ok())
+        .ok_or(StatusCode::BAD_REQUEST)?;
+    if event_header != envelope.event {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let event_name = if sandbox {
+        if envelope.livemode != Some(false) || !envelope.event.starts_with("sandbox.") {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        &envelope.event["sandbox.".len()..]
+    } else {
+        if envelope.livemode == Some(false) || envelope.event.starts_with("sandbox.") {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        envelope.event.as_str()
+    };
+    let provider = if sandbox { "zpay_sandbox" } else { "zpay" };
+    if envelope
+        .data
+        .payment_method
+        .as_deref()
+        .is_some_and(|method| !method.eq_ignore_ascii_case("pix"))
+        || (event_name == "payment.paid"
+            && !envelope
+                .data
+                .payment_method
+                .as_deref()
+                .is_some_and(|method| method.eq_ignore_ascii_case("pix")))
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+
+    let kind = match (event_name, envelope.data.status.as_str()) {
+        ("payment.created", "pending" | "processing") => VerifiedPaymentEventKind::Processing,
+        ("payment.paid", "paid") => VerifiedPaymentEventKind::Succeeded,
+        ("payment.failed", "failed") => VerifiedPaymentEventKind::Failed,
+        ("payment.expired", "expired") => VerifiedPaymentEventKind::Cancelled,
+        _ => return Err(StatusCode::BAD_REQUEST),
+    };
+    let amount = parse_brl_amount_cents(&envelope.data.amount)
+        .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+    let attempt = find_payment_attempt_for_provider_event(
+        &state.db,
+        provider,
+        Some(&envelope.data.id),
+        envelope.data.idempotency_key.as_deref(),
+    )
+    .await
+    .map_err(payment_webhook_status)?
+    .ok_or(StatusCode::NOT_FOUND)?;
+
+    if attempt.currency != "BRL" || attempt.amount != amount {
+        tracing::error!(
+            attempt_id = %attempt.attempt_id,
+            expected_amount = attempt.amount,
+            received_amount = amount,
+            received_currency = %attempt.currency,
+            "Z.PAY webhook amount or currency does not match the order snapshot"
+        );
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    attach_provider_reference(&state.db, attempt.attempt_id, provider, &envelope.data.id)
+        .await
+        .map_err(payment_webhook_status)?;
+
+    let event_id = format!("{}:{}", envelope.data.id, envelope.event);
+    record_verified_payment_event(
+        &state.db,
+        RecordVerifiedPaymentEvent {
+            attempt_id: attempt.attempt_id,
+            provider: provider.to_owned(),
+            provider_event_id: event_id,
+            kind,
+            currency: "BRL".to_owned(),
+            amount,
+            payload: body.to_vec(),
+        },
+    )
+    .await
+    .map_err(payment_webhook_status)?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn apply_zpay_payment_status(
+    pool: &PgPool,
+    provider: &str,
+    attempt_id: Uuid,
+    expected_amount: i64,
+    payment: &crate::zpay::ZPayPayment,
+) -> Result<(), PaymentError> {
+    let kind = match payment.status.as_str() {
+        "paid" => VerifiedPaymentEventKind::Succeeded,
+        "failed" => VerifiedPaymentEventKind::Failed,
+        "expired" => VerifiedPaymentEventKind::Cancelled,
+        "pending" | "processing" => return Ok(()),
+        _ => return Ok(()),
+    };
+    let Some(amount) = payment.amount_cents else {
+        return Err(PaymentError::AmountMismatch);
+    };
+    if amount != expected_amount {
+        return Err(PaymentError::AmountMismatch);
+    }
+    let payload = format!(
+        "authenticated-zpay-read:{}:{}:BRL:{}",
+        payment.payment_id, payment.status, amount
+    )
+    .into_bytes();
+    record_verified_payment_event(
+        pool,
+        RecordVerifiedPaymentEvent {
+            attempt_id,
+            provider: provider.to_owned(),
+            provider_event_id: format!("sync:{}:{}", payment.payment_id, payment.status),
+            kind,
+            currency: "BRL".to_owned(),
+            amount,
+            payload,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+fn zpay_api_error(error: ZPayError) -> (StatusCode, Json<ApiErrorResponse>) {
+    match error {
+        ZPayError::InvalidRequest => api_error(StatusCode::BAD_REQUEST, "invalid_pix_request"),
+        ZPayError::HttpStatus(status) => {
+            tracing::warn!(%status, "Z.PAY rejected Pix request");
+            api_error(StatusCode::BAD_GATEWAY, "payment_provider_rejected_request")
+        }
+        ZPayError::OutcomeUnknown => api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "payment_outcome_unknown_retry_same_key",
+        ),
+        ZPayError::Transport(error) => {
+            tracing::error!(%error, "Z.PAY request failed");
+            api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "payment_provider_unavailable",
+            )
+        }
+        ZPayError::InvalidBaseUrl
+        | ZPayError::MissingCredentials
+        | ZPayError::MissingWebhookUrl
+        | ZPayError::InvalidWebhookUrl
+        | ZPayError::InvalidCredentials => api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "payment_provider_unavailable",
+        ),
+        ZPayError::InvalidResponse => {
+            api_error(StatusCode::BAD_GATEWAY, "invalid_payment_provider_response")
+        }
+    }
+}
+
+fn payment_api_error(error: PaymentError) -> (StatusCode, Json<ApiErrorResponse>) {
+    match error {
+        PaymentError::InvalidRequest => {
+            api_error(StatusCode::BAD_REQUEST, "invalid_payment_request")
+        }
+        PaymentError::OrderNotFound | PaymentError::AttemptNotFound => {
+            api_error(StatusCode::NOT_FOUND, "payment_resource_not_found")
+        }
+        PaymentError::OrderNotPayable | PaymentError::AttemptNotPayable => {
+            api_error(StatusCode::CONFLICT, "order_not_payable")
+        }
+        PaymentError::IdempotencyConflict
+        | PaymentError::EventConflict
+        | PaymentError::ProviderReferenceConflict => {
+            api_error(StatusCode::CONFLICT, "payment_idempotency_conflict")
+        }
+        PaymentError::ProviderMismatch
+        | PaymentError::CurrencyMismatch
+        | PaymentError::AmountMismatch => api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "payment_snapshot_mismatch",
+        ),
+        PaymentError::Database(error) => {
+            tracing::error!(%error, "payment operation failed");
+            api_error(StatusCode::SERVICE_UNAVAILABLE, "payments_unavailable")
+        }
+    }
+}
+
+fn payment_webhook_status(error: PaymentError) -> StatusCode {
+    match error {
+        PaymentError::OrderNotFound | PaymentError::AttemptNotFound => StatusCode::NOT_FOUND,
+        PaymentError::OrderNotPayable
+        | PaymentError::AttemptNotPayable
+        | PaymentError::IdempotencyConflict
+        | PaymentError::EventConflict
+        | PaymentError::ProviderReferenceConflict => StatusCode::CONFLICT,
+        PaymentError::ProviderMismatch
+        | PaymentError::CurrencyMismatch
+        | PaymentError::AmountMismatch
+        | PaymentError::InvalidRequest => StatusCode::UNPROCESSABLE_ENTITY,
+        PaymentError::Database(error) => {
+            tracing::error!(%error, "Z.PAY webhook persistence failed");
+            StatusCode::SERVICE_UNAVAILABLE
         }
     }
 }
@@ -781,6 +1390,8 @@ mod tests {
     use super::*;
     use crate::identity::register_verified_identity;
     use crate::integrations::{CreateIntegration, IntegrationScope, create_integration};
+    use crate::orders::{CreateOrder, CreateOrderLine, create_order};
+    use crate::payments::{CreatePaymentAttempt, create_payment_attempt};
     use crate::transactions::{
         ApplyWalletTransaction, WalletBucket, WalletTransactionDirection, apply_wallet_transaction,
     };
@@ -1286,6 +1897,243 @@ mod tests {
             .await
             .expect("execute forbidden order request");
         assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn pix_creation_requires_payments_write_scope_before_provider_access() {
+        let Ok(database_url) = std::env::var("TEST_DATABASE_URL") else {
+            return;
+        };
+        let pool = PgPool::connect(&database_url)
+            .await
+            .expect("connect database");
+        let integration = create_integration(
+            &pool,
+            CreateIntegration {
+                name: "Pix scope denied".to_owned(),
+                platform: "pix-scope-test".to_owned(),
+                scopes: vec![IntegrationScope::IdentityRead],
+                expires_at: None,
+            },
+        )
+        .await
+        .expect("create integration without payments scope");
+        let app = router(pool.clone());
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/orders/ORD-00000000000040008000000000000070/pix")
+                    .header(AUTHORIZATION, format!("Bearer {}", integration.token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"payer_name":"Test Customer","description":"Test Pix order","idempotency_key":"pix-scope-test"}"#,
+                    ))
+                    .expect("build Pix scope request"),
+            )
+            .await
+            .expect("execute Pix scope request");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn zpay_webhook_route_is_public_and_fails_closed_without_secret() {
+        if std::env::var("ZPAY_WEBHOOK_SECRET").is_ok() {
+            return;
+        }
+        let Ok(database_url) = std::env::var("TEST_DATABASE_URL") else {
+            return;
+        };
+        let pool = PgPool::connect(&database_url)
+            .await
+            .expect("connect database");
+        let app = router(pool.clone());
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/webhooks/zpay")
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .expect("build public webhook request"),
+            )
+            .await
+            .expect("execute public webhook request");
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn signed_sandbox_zpay_webhook_marks_matching_order_paid_idempotently() {
+        use hmac::{Hmac, Mac};
+        use sha2::Sha256;
+
+        let Ok(database_url) = std::env::var("TEST_DATABASE_URL") else {
+            return;
+        };
+        let pool = PgPool::connect(&database_url)
+            .await
+            .expect("connect database");
+        let suffix = Uuid::new_v4().simple().to_string();
+        let platform = format!("zpay-hook-{}", &suffix[..8]);
+        let external_user_id = format!("zpay-hook-user-{suffix}");
+        let identity = register_verified_identity(&pool, &platform, &external_user_id)
+            .await
+            .expect("register webhook customer identity");
+        let integration = create_integration(
+            &pool,
+            CreateIntegration {
+                name: "Z.PAY webhook test".to_owned(),
+                platform: platform.clone(),
+                scopes: vec![IntegrationScope::OrdersCreate, IntegrationScope::OrdersRead],
+                expires_at: None,
+            },
+        )
+        .await
+        .expect("create order integration");
+        let sku = format!("ZPAY-{}", &suffix[..12].to_ascii_uppercase());
+        sqlx::query(
+            "INSERT INTO catalog_products (sku, name, product_kind, status)
+             VALUES ($1, 'Z.PAY webhook product', 'digital', 'active')",
+        )
+        .bind(&sku)
+        .execute(&pool)
+        .await
+        .expect("create webhook product");
+        sqlx::query(
+            "INSERT INTO catalog_offers (product_id, version, currency, amount, status)
+             SELECT id, 1, 'BRL', 2450, 'published'
+               FROM catalog_products WHERE sku = $1",
+        )
+        .bind(&sku)
+        .execute(&pool)
+        .await
+        .expect("publish webhook offer");
+        let order = create_order(
+            &pool,
+            CreateOrder {
+                integration_id: integration.integration_id,
+                user_id: identity.user_id,
+                platform,
+                external_user_id,
+                idempotency_key: format!("zpay-order-{suffix}"),
+                lines: vec![CreateOrderLine {
+                    sku,
+                    offer_version: 1,
+                    quantity: 1,
+                }],
+            },
+        )
+        .await
+        .expect("create webhook order");
+        let attempt = create_payment_attempt(
+            &pool,
+            CreatePaymentAttempt {
+                order_reference: order.order_reference.clone(),
+                provider: "zpay_sandbox".to_owned(),
+                idempotency_key: format!("zpay-attempt-{suffix}"),
+                request_context: String::new(),
+            },
+        )
+        .await
+        .expect("create sandbox payment attempt");
+        attach_provider_reference(
+            &pool,
+            attempt.attempt_id,
+            "zpay_sandbox",
+            "sandbox-payment-123",
+        )
+        .await
+        .expect("attach sandbox payment reference");
+
+        let body = format!(
+            r#"{{"event":"sandbox.payment.paid","livemode":false,"data":{{"id":"sandbox-payment-123","status":"paid","amount":24.50,"paymentMethod":"pix","idempotencyKey":"{}"}}}}"#,
+            attempt.provider_idempotency_key
+        );
+        let timestamp = Utc::now().timestamp().to_string();
+        let secret = "zwhsec-sandbox-test-secret";
+        let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("build HMAC");
+        mac.update(timestamp.as_bytes());
+        mac.update(b".");
+        mac.update(body.as_bytes());
+        let signature = crate::zpay::encode_hex(&mac.finalize().into_bytes());
+        let mut headers = HeaderMap::new();
+        headers.insert("x-zpay-sandbox", "1".parse().unwrap());
+        headers.insert("x-zpay-timestamp", timestamp.parse().unwrap());
+        headers.insert("x-zpay-signature", signature.parse().unwrap());
+        headers.insert("x-zpay-event", "sandbox.payment.paid".parse().unwrap());
+        let state = AppState {
+            db: pool.clone(),
+            zpay: None,
+            zpay_webhook_secret: None,
+            zpay_sandbox_webhook_secret: Some(secret.to_owned()),
+        };
+        let response = zpay_webhook(
+            State(state.clone()),
+            headers.clone(),
+            Bytes::from(body.clone()),
+        )
+        .await
+        .expect("process signed sandbox webhook");
+        assert_eq!(response, StatusCode::NO_CONTENT);
+
+        let replay = zpay_webhook(
+            State(state.clone()),
+            headers.clone(),
+            Bytes::from(body.clone()),
+        )
+        .await
+        .expect("replay signed sandbox webhook");
+        assert_eq!(replay, StatusCode::NO_CONTENT);
+
+        let mut invalid_headers = headers;
+        invalid_headers.insert("x-zpay-signature", "00".parse().unwrap());
+        assert_eq!(
+            zpay_webhook(State(state), invalid_headers, Bytes::from(body)).await,
+            Err(StatusCode::UNAUTHORIZED)
+        );
+
+        let order_status: String =
+            sqlx::query_scalar("SELECT status FROM commerce_orders WHERE order_reference = $1")
+                .bind(&order.order_reference)
+                .fetch_one(&pool)
+                .await
+                .expect("read webhook order status");
+        assert_eq!(order_status, "paid");
+        let attempt_status: String =
+            sqlx::query_scalar("SELECT status FROM commerce_payment_attempts WHERE id = $1")
+                .bind(attempt.attempt_id)
+                .fetch_one(&pool)
+                .await
+                .expect("read webhook attempt status");
+        assert_eq!(attempt_status, "succeeded");
+
+        let app = router(pool.clone());
+        let order_response = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/v1/orders/{}", order.order_reference))
+                    .header(AUTHORIZATION, format!("Bearer {}", integration.token))
+                    .body(Body::empty())
+                    .expect("build order status request"),
+            )
+            .await
+            .expect("execute order status request");
+        assert_eq!(order_response.status(), StatusCode::OK);
+        let order_body = order_response
+            .into_body()
+            .collect()
+            .await
+            .expect("collect order status response")
+            .to_bytes();
+        let order_json =
+            String::from_utf8(order_body.to_vec()).expect("order status response is UTF-8");
+        assert!(order_json.contains(r#""status":"paid""#));
+        assert!(order_json.contains(r#""provider":"zpay_sandbox""#));
+        assert!(order_json.contains(r#""status":"succeeded""#));
         pool.close().await;
     }
 }

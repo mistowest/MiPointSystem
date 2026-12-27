@@ -10,6 +10,12 @@ services:
       APP_PORT: 3000
       DATABASE_URL: postgres://${POSTGRES_USER:-mipoint}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-mipoint}
       RUST_LOG: mipoint_system=info,tower_http=info
+      ZPAY_CLIENT_ID: ${ZPAY_CLIENT_ID:-}
+      ZPAY_CLIENT_SECRET: ${ZPAY_CLIENT_SECRET:-}
+      ZPAY_WEBHOOK_SECRET: ${ZPAY_WEBHOOK_SECRET:-}
+      ZPAY_SANDBOX_WEBHOOK_SECRET: ${ZPAY_SANDBOX_WEBHOOK_SECRET:-}
+      ZPAY_WEBHOOK_URL: ${ZPAY_WEBHOOK_URL:-}
+      ZPAY_BASE_URL: ${ZPAY_BASE_URL:-https://zpaysolution.com/api/v1}
     ports:
       - "${APP_PORT:-3000}:3000"
     depends_on:

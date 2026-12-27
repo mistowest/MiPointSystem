@@ -16,26 +16,28 @@ MiPointSystem is the source of truth for identities, wallets, accounting, paymen
 - Ledger hardening migration: balanced transactions, append-only history, scoped idempotency and wallet projections linked to provenance accounts.
 - Funded Rewards service foundation: atomic sales-share allocation funding and idempotent earned-bucket grants backed by finite treasury capacity.
 - Periodic MPT reconciliation of wallet projections and funded treasury allocations; new grants fail closed when reconciliation is unhealthy.
-- Scoped integration bearer keys stored as SHA-256 hashes, with immediate revocation and protected `/v1/integration` and `wallet:read` endpoints.
+- Scoped integration bearer keys stored as SHA-256 hashes, with immediate revocation and per-route scopes for identity, wallet, catalog, order reads/creation, payments, and Rewards operations.
 - Wallet reads and purchase debits are bound to the integration's configured platform; an integration cannot read or debit wallets belonging to another platform.
 - Wallet purchase debits are atomic, idempotent and consume promotional, earned, then purchased MPT.
 - Wallet purchase reservations hold bucket-specific funds for two minutes by default; only committed reservations post to the ledger, while cancelled or expired holds release availability.
 - The read-only catalog API exposes active products and published, versioned BRL/MPT offers to integrations with `catalog:read`.
 - The scoped `POST /v1/orders` API creates pending-payment orders with immutable product/offer snapshots, one currency per order, checked integer totals, and idempotent replay; it does not confirm payment or reserve inventory.
-- Internal payment services create provider-neutral attempts from immutable order totals, persist provider idempotency keys before outbound requests, attach one immutable provider reference, and process append-only, payload-hashed provider events idempotently. These primitives are not exposed over HTTP; no provider adapter or public payment endpoint is active.
+- BRL Pix checkout is available through the Z.PAY adapter for integrations with `payments:write`; each attempt snapshots the order total and persists a stable provider idempotency key before the remote request. The adapter enforces the provider's R$ 2–R$ 2,000 Pix range and supports production and isolated sandbox credentials.
+- The public `POST /v1/webhooks/zpay` endpoint verifies timestamped HMAC-SHA256 signatures before accepting payment events. Sandbox events use a separate secret, `X-ZPay-Sandbox: 1`, `sandbox.` event names, and `livemode: false`. Duplicate events are idempotent, raw webhook payloads are not stored, and amount/currency must match the order snapshot before an order becomes paid.
+- Uncertain provider request outcomes are retried with the same persisted idempotency key. Late or conflicting success events are held for manual review instead of silently reopening a closed order.
 - PostgreSQL integration harness for core ledger invariants.
 - Non-root Docker runtime with an HTTP readiness healthcheck.
 - Docker image and Compose deployment baseline.
 
-The scoped `POST /v1/wallet/purchases` endpoint is available to integrations with `wallet:write`. It atomically debits a purchase using promotional, earned, then purchased balances, while respecting active reservations. Integrations can also create a two-minute hold with `POST /v1/wallet/reservations`, finalize it with `POST /v1/wallet/reservations/{reservation_id}/complete`, or release it with `POST /v1/wallet/reservations/{reservation_id}/cancel`. Payment, generic balance mutation, and catalog write endpoints are not exposed; extraordinary Rewards funding remains disabled until administrative authorization is implemented.
+The scoped `POST /v1/wallet/purchases` endpoint is available to integrations with `wallet:write`. It atomically debits a purchase using promotional, earned, then purchased balances, while respecting active reservations. Integrations can also create a two-minute hold with `POST /v1/wallet/reservations`, finalize it with `POST /v1/wallet/reservations/{reservation_id}/complete`, or release it with `POST /v1/wallet/reservations/{reservation_id}/cancel`. BRL checkout currently supports Pix through Z.PAY; no generic balance mutation or catalog write endpoint is exposed. Extraordinary Rewards funding remains disabled until administrative authorization is implemented.
 
 ## Commerce design
 
-The catalog, order, payment, fulfillment, and entitlement boundaries are documented in [docs/COMMERCE_SPEC.md](docs/COMMERCE_SPEC.md). Order creation is enabled for integrations with `orders:create`. Provider-neutral payment attempt/event primitives exist internally, but provider adapters and public payment routes, fulfillment, entitlement, and administrative catalog mutations remain disabled until their requirements are implemented.
+The catalog, order, payment, fulfillment, and entitlement boundaries are documented in [docs/COMMERCE_SPEC.md](docs/COMMERCE_SPEC.md). Order creation is enabled for integrations with `orders:create`. Z.PAY Pix checkout is enabled for integrations with `payments:write` when server-side credentials are configured. MPT checkout orchestration, fulfillment, entitlements, refunds, and administrative catalog mutations remain pending.
 
 ## Ledger design
 
-The current ledger model and its pending economic decisions are documented in [docs/LEDGER_SPEC.md](docs/LEDGER_SPEC.md). The internal wallet and funded Rewards services now provide atomic posting, scoped idempotency and allocation-level concurrency control. BRL reconciliation remains in the Rewards Treasury domain. Scope enforcement is available to future handlers, but wallet, payment and Rewards HTTP operations remain unexposed. API-key issuance is internal-only until an administrative authorization flow exists.
+The current ledger model and its pending economic decisions are documented in [docs/LEDGER_SPEC.md](docs/LEDGER_SPEC.md). The internal wallet and funded Rewards services provide atomic posting, scoped idempotency and allocation-level concurrency control. BRL reconciliation remains in the Rewards Treasury domain. Wallet, catalog, order and Pix payment routes enforce integration scopes and platform ownership. Rewards HTTP operations and API-key issuance remain internal-only until their administrative authorization flows exist.
 
 Run the schema invariant tests against an empty PostgreSQL 17 database:
 
@@ -71,6 +73,9 @@ The service applies pending SQLx migrations on startup.
 - `GET http://localhost:3000/v1/integration` (Bearer token required)
 - `GET http://localhost:3000/v1/catalog` (`catalog:read` scope required; returns active products and published offers)
 - `POST http://localhost:3000/v1/orders` (`orders:create` scope required; requires `external_user_id`, `idempotency_key`, and a `lines` array containing `sku`, `offer_version`, and `quantity`; creates a pending-payment order only)
+- `GET http://localhost:3000/v1/orders/{order_reference}` (`orders:read` scope required; returns immutable line snapshots and current order/payment-attempt statuses, scoped to the creating integration and platform)
+- `POST http://localhost:3000/v1/orders/{order_reference}/pix` (`payments:write` scope required; requires `payer_name` and `idempotency_key`; `description` is optional; creates or retrieves the same Z.PAY Pix charge on retries)
+- `POST http://localhost:3000/v1/webhooks/zpay` (public provider callback; requires valid Z.PAY timestamp, event, algorithm, and HMAC signature headers)
 - `GET http://localhost:3000/v1/wallet?external_user_id=<platform-user-id>` (`wallet:read` scope required)
 - `GET http://localhost:3000/v1/wallet/history?external_user_id=<platform-user-id>&limit=20` (`wallet:read` scope required)
 - `POST http://localhost:3000/v1/wallet/purchases` (`wallet:write` scope required; requires `external_user_id`, positive integer `amount`, `description`, and `idempotency_key` in JSON)
@@ -80,7 +85,7 @@ The service applies pending SQLx migrations on startup.
 
 ## Run with Docker Compose
 
-Set `POSTGRES_PASSWORD` and then run:
+Set `POSTGRES_PASSWORD` and, when enabling production Pix, `ZPAY_CLIENT_ID`, `ZPAY_CLIENT_SECRET`, and `ZPAY_WEBHOOK_SECRET`. For sandbox, set `ZPAY_BASE_URL=https://zpaysolution.com/api/v1/sandbox`, `ZPAY_WEBHOOK_URL`, and the separate `ZPAY_SANDBOX_WEBHOOK_SECRET` from the provider's sandbox webhook-secret endpoint. Then run:
 
 ```bash
 docker compose up --build
@@ -102,9 +107,9 @@ docker compose up --build
 3. Versioned API contracts and scope enforcement for financial routes.
 4. Rewards and economy rules.
 5. Catalog, orders, payment adapters and entitlements.
-6. Z.PAY Pix adapter and verified webhooks.
+6. [x] Z.PAY Pix adapter and signed webhook processing; remaining provider operations and reconciliation are pending.
 7. Audit checkpoints, operational hardening and Dokploy deployment.
 
 ## Security
 
-Do not commit secrets. Do not expose PostgreSQL publicly. Payment credentials and integration tokens must be stored as deployment secrets. Production payment activation requires provider, platform, legal and accounting review.
+Do not commit secrets. Do not expose PostgreSQL publicly. Payment credentials and integration tokens must be stored as deployment secrets. Set `ZPAY_BASE_URL` only to the official HTTPS API or an approved sandbox endpoint. Configure the production webhook URL as `https://<your-domain>/v1/webhooks/zpay` in the Z.PAY dashboard. Sandbox sends only to `ZPAY_WEBHOOK_URL` and uses its own webhook secret. Production payment activation still requires provider, platform, legal and accounting review.
