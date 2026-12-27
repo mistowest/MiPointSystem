@@ -103,6 +103,7 @@ struct TaskOrderRow {
 /// worker; callers must use task_id as the downstream idempotency key.
 pub async fn claim_fulfillment_tasks(
     pool: &PgPool,
+    integration_id: Uuid,
     worker_id: &str,
     batch_size: i64,
     lease_seconds: i64,
