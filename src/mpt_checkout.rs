@@ -69,8 +69,8 @@ pub async fn pay_order_with_mpt(
     order_reference: &str,
     idempotency_key: &str,
 ) -> Result<MptCheckoutReceipt, MptCheckoutError> {
-    let order: Option<(Uuid, Uuid, String, i64)> = sqlx::query_as(
-        "SELECT id, user_id, currency, total_amount
+    let order: Option<(Uuid, Uuid, String)> = sqlx::query_as(
+        "SELECT id, user_id, currency
            FROM commerce_orders
           WHERE order_reference = $1
             AND integration_id = $2
@@ -81,7 +81,7 @@ pub async fn pay_order_with_mpt(
     .bind(platform)
     .fetch_optional(pool)
     .await?;
-    let Some((order_id, user_id, currency, amount)) = order else {
+    let Some((order_id, user_id, currency)) = order else {
         return Err(MptCheckoutError::OrderNotFound);
     };
     if currency != MPT_CURRENCY {
