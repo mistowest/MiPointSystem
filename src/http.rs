@@ -24,13 +24,13 @@ use crate::payments::{
     attach_provider_reference, create_payment_attempt, find_payment_attempt_for_provider_event,
     record_verified_payment_event,
 };
-use crate::zpay::{ZPayClient, ZPayError, parse_brl_amount_cents, verify_webhook_signature};
 use crate::reservations::{
     PurchaseReservationError, ReserveWalletPurchase, complete_wallet_purchase_reservation,
     release_wallet_purchase_reservation, reserve_wallet_purchase,
 };
 use crate::transactions::{ApplyWalletPurchase, WalletTransactionError, apply_wallet_purchase};
 use crate::wallet::{WalletQueryError, get_wallet_balance_by_identity, get_wallet_by_identity};
+use crate::zpay::{ZPayClient, ZPayError, parse_brl_amount_cents, verify_webhook_signature};
 
 #[derive(Clone)]
 struct AppState {
@@ -492,8 +492,6 @@ fn order_api_error(error: OrderError) -> (StatusCode, Json<ApiErrorResponse>) {
     }
 }
 
-
-
 async fn get_commerce_order(
     State(state): State<AppState>,
     Extension(integration): Extension<AuthenticatedIntegration>,
@@ -532,22 +530,21 @@ async fn get_commerce_order(
         return Err(api_error(StatusCode::NOT_FOUND, "order_not_found"));
     };
 
-    let line_rows: Vec<(i32, String, String, String, i32, i32, i64, i64)> =
-        sqlx::query_as(
-            "SELECT line_number, sku_snapshot, product_name_snapshot,
-                    product_kind_snapshot, offer_version_snapshot, quantity,
-                    unit_amount, line_total
-               FROM commerce_order_lines
-              WHERE order_id = $1
-              ORDER BY line_number",
-        )
-        .bind(order_id)
-        .fetch_all(&state.db)
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, "commerce order lines lookup failed");
-            api_error(StatusCode::SERVICE_UNAVAILABLE, "orders_unavailable")
-        })?;
+    let line_rows: Vec<(i32, String, String, String, i32, i32, i64, i64)> = sqlx::query_as(
+        "SELECT line_number, sku_snapshot, product_name_snapshot,
+                product_kind_snapshot, offer_version_snapshot, quantity,
+                unit_amount, line_total
+           FROM commerce_order_lines
+          WHERE order_id = $1
+          ORDER BY line_number",
+    )
+    .bind(order_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "commerce order lines lookup failed");
+        api_error(StatusCode::SERVICE_UNAVAILABLE, "orders_unavailable")
+    })?;
 
     let payment_rows: Vec<(String, String, String, i64, DateTime<Utc>)> = sqlx::query_as(
         "SELECT provider, status, currency, amount, created_at
@@ -572,7 +569,16 @@ async fn get_commerce_order(
         lines: line_rows
             .into_iter()
             .map(
-                |(line_number, sku, name, product_kind, offer_version, quantity, unit_amount, line_total)| {
+                |(
+                    line_number,
+                    sku,
+                    name,
+                    product_kind,
+                    offer_version,
+                    quantity,
+                    unit_amount,
+                    line_total,
+                )| {
                     OrderLineResponse {
                         line_number,
                         sku,
@@ -588,15 +594,15 @@ async fn get_commerce_order(
             .collect(),
         payment_attempts: payment_rows
             .into_iter()
-            .map(|(provider, status, currency, amount, created_at)| {
-                OrderPaymentAttemptResponse {
+            .map(
+                |(provider, status, currency, amount, created_at)| OrderPaymentAttemptResponse {
                     provider,
                     status,
                     currency,
                     amount: amount.to_string(),
                     created_at,
-                }
-            })
+                },
+            )
             .collect(),
     }))
 }
@@ -922,20 +928,25 @@ fn zpay_api_error(error: ZPayError) -> (StatusCode, Json<ApiErrorResponse>) {
             tracing::warn!(%status, "Z.PAY rejected Pix request");
             api_error(StatusCode::BAD_GATEWAY, "payment_provider_rejected_request")
         }
-        ZPayError::OutcomeUnknown => {
-            api_error(StatusCode::SERVICE_UNAVAILABLE, "payment_outcome_unknown_retry_same_key")
-        }
+        ZPayError::OutcomeUnknown => api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "payment_outcome_unknown_retry_same_key",
+        ),
         ZPayError::Transport(error) => {
             tracing::error!(%error, "Z.PAY request failed");
-            api_error(StatusCode::SERVICE_UNAVAILABLE, "payment_provider_unavailable")
+            api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "payment_provider_unavailable",
+            )
         }
         ZPayError::InvalidBaseUrl
         | ZPayError::MissingCredentials
         | ZPayError::MissingWebhookUrl
         | ZPayError::InvalidWebhookUrl
-        | ZPayError::InvalidCredentials => {
-            api_error(StatusCode::SERVICE_UNAVAILABLE, "payment_provider_unavailable")
-        }
+        | ZPayError::InvalidCredentials => api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "payment_provider_unavailable",
+        ),
         ZPayError::InvalidResponse => {
             api_error(StatusCode::BAD_GATEWAY, "invalid_payment_provider_response")
         }
@@ -944,7 +955,9 @@ fn zpay_api_error(error: ZPayError) -> (StatusCode, Json<ApiErrorResponse>) {
 
 fn payment_api_error(error: PaymentError) -> (StatusCode, Json<ApiErrorResponse>) {
     match error {
-        PaymentError::InvalidRequest => api_error(StatusCode::BAD_REQUEST, "invalid_payment_request"),
+        PaymentError::InvalidRequest => {
+            api_error(StatusCode::BAD_REQUEST, "invalid_payment_request")
+        }
         PaymentError::OrderNotFound | PaymentError::AttemptNotFound => {
             api_error(StatusCode::NOT_FOUND, "payment_resource_not_found")
         }
@@ -958,9 +971,10 @@ fn payment_api_error(error: PaymentError) -> (StatusCode, Json<ApiErrorResponse>
         }
         PaymentError::ProviderMismatch
         | PaymentError::CurrencyMismatch
-        | PaymentError::AmountMismatch => {
-            api_error(StatusCode::UNPROCESSABLE_ENTITY, "payment_snapshot_mismatch")
-        }
+        | PaymentError::AmountMismatch => api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "payment_snapshot_mismatch",
+        ),
         PaymentError::Database(error) => {
             tracing::error!(%error, "payment operation failed");
             api_error(StatusCode::SERVICE_UNAVAILABLE, "payments_unavailable")
@@ -1925,7 +1939,6 @@ mod tests {
         pool.close().await;
     }
 
-
     #[tokio::test]
     async fn zpay_webhook_route_is_public_and_fails_closed_without_secret() {
         if std::env::var("ZPAY_WEBHOOK_SECRET").is_ok() {
@@ -1952,7 +1965,6 @@ mod tests {
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         pool.close().await;
     }
-
 
     #[tokio::test]
     async fn signed_sandbox_zpay_webhook_marks_matching_order_paid_idempotently() {
@@ -2058,10 +2070,7 @@ mod tests {
         headers.insert("x-zpay-timestamp", timestamp.parse().unwrap());
         headers.insert("x-zpay-signature", signature.parse().unwrap());
         headers.insert("x-zpay-signature-alg", "sha256".parse().unwrap());
-        headers.insert(
-            "x-zpay-event",
-            "sandbox.payment.paid".parse().unwrap(),
-        );
+        headers.insert("x-zpay-event", "sandbox.payment.paid".parse().unwrap());
         let state = AppState {
             db: pool.clone(),
             zpay: None,
@@ -2127,8 +2136,8 @@ mod tests {
             .await
             .expect("collect order status response")
             .to_bytes();
-        let order_json = String::from_utf8(order_body.to_vec())
-            .expect("order status response is UTF-8");
+        let order_json =
+            String::from_utf8(order_body.to_vec()).expect("order status response is UTF-8");
         assert!(order_json.contains(r#""status":"paid""#));
         assert!(order_json.contains(r#""provider":"zpay_sandbox""#));
         assert!(order_json.contains(r#""status":"succeeded""#));
