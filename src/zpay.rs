@@ -27,6 +27,7 @@ pub struct ZPayPayment {
     pub status: String,
     pub copy_paste: Option<String>,
     pub qr_code_base64: Option<String>,
+    pub qr_code_url: Option<String>,
     pub amount_cents: Option<i64>,
 }
 
@@ -73,6 +74,8 @@ struct PaymentResponse {
     status: String,
     copy_paste: Option<String>,
     qr_code_base64: Option<String>,
+    #[serde(rename = "qrcodeUrl")]
+    qr_code_url: Option<String>,
     amount: Option<serde_json::Number>,
 }
 
@@ -279,6 +282,7 @@ impl ZPayClient {
             status: parsed.status,
             copy_paste: parsed.copy_paste,
             qr_code_base64: parsed.qr_code_base64,
+            qr_code_url: parsed.qr_code_url,
             amount_cents,
         })
     }
@@ -513,7 +517,7 @@ mod tests {
             assert!(body.contains(r#""idempotencyKey":"mpt-stable-attempt""#));
             assert!(body.contains(r#""webhookUrl":"https://shop.example.test/v1/webhooks/zpay""#));
 
-            let response_body = r#"{"paymentId":"pay-123","status":"pending","copyPaste":"pix-copy-paste","qrCodeBase64":"YWJj","amount":24.5}"#;
+            let response_body = r#"{"paymentId":"pay-123","status":"pending","copyPaste":"pix-copy-paste","qrCodeBase64":"YWJj","qrcodeUrl":"https://pay.example.test/qr","amount":24.5}"#;
             let response = format!(
                 "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
                 response_body.len(),
@@ -539,6 +543,10 @@ mod tests {
         assert_eq!(payment.payment_id, "pay-123");
         assert_eq!(payment.amount_cents, Some(2450));
         assert_eq!(payment.copy_paste.as_deref(), Some("pix-copy-paste"));
+        assert_eq!(
+            payment.qr_code_url.as_deref(),
+            Some("https://pay.example.test/qr")
+        );
         server.await.expect("mock provider task");
     }
 
