@@ -2,7 +2,7 @@ use std::{env, time::Duration};
 
 use hmac::{Hmac, Mac};
 use reqwest::{Client, StatusCode, Url};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use sha2::Sha256;
 use thiserror::Error;
 
@@ -21,7 +21,7 @@ pub struct ZPayClient {
     provider_key: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ZPayPayment {
     pub payment_id: String,
     pub status: String,
