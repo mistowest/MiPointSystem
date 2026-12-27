@@ -671,6 +671,12 @@ async fn zpay_webhook(
         .payment_method
         .as_deref()
         .is_some_and(|method| !method.eq_ignore_ascii_case("pix"))
+        || (event_name == "payment.paid"
+            && !envelope
+                .data
+                .payment_method
+                .as_deref()
+                .is_some_and(|method| method.eq_ignore_ascii_case("pix")))
     {
         return Err(StatusCode::BAD_REQUEST);
     }
