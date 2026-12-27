@@ -119,7 +119,7 @@ Requires `fulfillment:write`.
 }
 ```
 
-Completion and the order transition to `fulfilled` occur in one database transaction. Repeating the same delivery reference is idempotent. A different reference after completion returns `409 completion_conflict`. Completion requires the active lease.
+Completion and the order transition to `fulfilled` occur in one database transaction. Repeating the same delivery reference is idempotent. A different reference after completion returns `409 completion_conflict`. A first completion requires the active lease; an exact replay is accepted after completion so a worker can safely recover from a lost HTTP response.
 
 ## Error responses
 
@@ -134,11 +134,13 @@ Errors use a stable JSON envelope:
 | 400 | `invalid_request` | Invalid worker ID, bounds, delay, lease duration, or delivery reference. |
 | 401 | — | Missing or invalid bearer token. |
 | 403 | `insufficient_scope` | Token lacks the required fulfillment scope. |
-| 404 | `task_not_found` | Task is not visible to this integration. |
-| 409 | `lease_not_owned` | Lease is expired or belongs to another worker. |
+| 404 | `task_not_found` | The completion route references a task not visible to this integration. |
+| 409 | `lease_not_owned` | A lease-owner operation references an absent, foreign, expired, or differently owned lease. |
 | 409 | `completion_conflict` | Task was completed with a different delivery reference. |
 | 409 | `order_not_fulfillable` | Order is not in the expected lifecycle state. |
 | 503 | `fulfillment_unavailable` | Database operation failed. |
+
+Lease-owner operations intentionally return `lease_not_owned` for absent or out-of-scope tasks instead of distinguishing them from expired leases. This avoids exposing task existence across integration boundaries.
 
 ## Worker requirements
 
