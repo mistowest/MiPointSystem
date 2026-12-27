@@ -99,6 +99,38 @@ struct OrderResponse {
     replayed: bool,
 }
 
+#[derive(Serialize)]
+struct OrderLineResponse {
+    line_number: i32,
+    sku: String,
+    name: String,
+    product_kind: String,
+    offer_version: i32,
+    quantity: i32,
+    unit_amount: String,
+    line_total: String,
+}
+
+#[derive(Serialize)]
+struct OrderPaymentAttemptResponse {
+    provider: String,
+    status: String,
+    currency: String,
+    amount: String,
+    created_at: DateTime<Utc>,
+}
+
+#[derive(Serialize)]
+struct CommerceOrderDetailResponse {
+    order_reference: String,
+    currency: String,
+    total_amount: String,
+    status: String,
+    created_at: DateTime<Utc>,
+    lines: Vec<OrderLineResponse>,
+    payment_attempts: Vec<OrderPaymentAttemptResponse>,
+}
+
 #[derive(Deserialize)]
 struct OrderPixRequest {
     payer_name: String,
@@ -237,6 +269,7 @@ pub fn router(pool: PgPool) -> Router {
         .route("/integration", get(current_integration))
         .route("/catalog", get(published_catalog))
         .route("/orders", post(create_commerce_order))
+        .route("/orders/{order_reference}", get(get_commerce_order))
         .route("/orders/{order_reference}/pix", post(create_order_pix))
         .route("/wallet", get(current_wallet))
         .route("/wallet/history", get(wallet_history))
@@ -459,6 +492,114 @@ fn order_api_error(error: OrderError) -> (StatusCode, Json<ApiErrorResponse>) {
     }
 }
 
+
+
+async fn get_commerce_order(
+    State(state): State<AppState>,
+    Extension(integration): Extension<AuthenticatedIntegration>,
+    Path(order_reference): Path<String>,
+) -> Result<Json<CommerceOrderDetailResponse>, (StatusCode, Json<ApiErrorResponse>)> {
+    if integration
+        .require_scope(IntegrationScope::OrdersRead)
+        .is_err()
+    {
+        return Err(api_error(StatusCode::FORBIDDEN, "insufficient_scope"));
+    }
+    let Some(platform) = integration.platform.as_deref() else {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "integration_platform_not_configured",
+        ));
+    };
+
+    let order: Option<(Uuid, String, i64, String, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT id, currency, total_amount, status, created_at
+           FROM commerce_orders
+          WHERE order_reference = $1
+            AND integration_id = $2
+            AND platform = $3",
+    )
+    .bind(&order_reference)
+    .bind(integration.integration_id)
+    .bind(platform)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "commerce order lookup failed");
+        api_error(StatusCode::SERVICE_UNAVAILABLE, "orders_unavailable")
+    })?;
+    let Some((order_id, currency, total_amount, status, created_at)) = order else {
+        return Err(api_error(StatusCode::NOT_FOUND, "order_not_found"));
+    };
+
+    let line_rows: Vec<(i32, String, String, String, i32, i32, i64, i64)> =
+        sqlx::query_as(
+            "SELECT line_number, sku_snapshot, product_name_snapshot,
+                    product_kind_snapshot, offer_version_snapshot, quantity,
+                    unit_amount, line_total
+               FROM commerce_order_lines
+              WHERE order_id = $1
+              ORDER BY line_number",
+        )
+        .bind(order_id)
+        .fetch_all(&state.db)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "commerce order lines lookup failed");
+            api_error(StatusCode::SERVICE_UNAVAILABLE, "orders_unavailable")
+        })?;
+
+    let payment_rows: Vec<(String, String, String, i64, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT provider, status, currency, amount, created_at
+           FROM commerce_payment_attempts
+          WHERE order_id = $1
+          ORDER BY created_at, id",
+    )
+    .bind(order_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "commerce payment attempts lookup failed");
+        api_error(StatusCode::SERVICE_UNAVAILABLE, "payments_unavailable")
+    })?;
+
+    Ok(Json(CommerceOrderDetailResponse {
+        order_reference,
+        currency,
+        total_amount: total_amount.to_string(),
+        status,
+        created_at,
+        lines: line_rows
+            .into_iter()
+            .map(
+                |(line_number, sku, name, product_kind, offer_version, quantity, unit_amount, line_total)| {
+                    OrderLineResponse {
+                        line_number,
+                        sku,
+                        name,
+                        product_kind,
+                        offer_version,
+                        quantity,
+                        unit_amount: unit_amount.to_string(),
+                        line_total: line_total.to_string(),
+                    }
+                },
+            )
+            .collect(),
+        payment_attempts: payment_rows
+            .into_iter()
+            .map(|(provider, status, currency, amount, created_at)| {
+                OrderPaymentAttemptResponse {
+                    provider,
+                    status,
+                    currency,
+                    amount: amount.to_string(),
+                    created_at,
+                }
+            })
+            .collect(),
+    }))
+}
 
 async fn create_order_pix(
     State(state): State<AppState>,
