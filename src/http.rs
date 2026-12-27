@@ -1131,4 +1131,133 @@ mod tests {
         assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
         pool.close().await;
     }
+
+    #[tokio::test]
+    async fn order_creation_route_is_scoped_and_idempotent() {
+        let Ok(database_url) = std::env::var("TEST_DATABASE_URL") else {
+            return;
+        };
+        let pool = PgPool::connect(&database_url)
+            .await
+            .expect("connect database");
+        let suffix = Uuid::new_v4().simple().to_string();
+        let platform = format!("order-http-{}", &suffix[..8]);
+        let external_user_id = format!("order-http-user-{suffix}");
+        register_verified_identity(&pool, &platform, &external_user_id)
+            .await
+            .expect("register order customer identity");
+        let integration = create_integration(
+            &pool,
+            CreateIntegration {
+                name: "Order creator".to_owned(),
+                platform,
+                scopes: vec![IntegrationScope::OrdersCreate],
+                expires_at: None,
+            },
+        )
+        .await
+        .expect("create order integration");
+        let sku = format!("HTTP-ORDER-{}", &suffix[..8].to_ascii_uppercase());
+        let product_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO catalog_products (sku, name, product_kind, status)
+             VALUES ($1, 'HTTP order product', 'digital', 'active')
+             RETURNING id",
+        )
+        .bind(&sku)
+        .fetch_one(&pool)
+        .await
+        .expect("create order product");
+        sqlx::query(
+            "INSERT INTO catalog_offers (product_id, version, currency, amount, status)
+             VALUES ($1, 1, 'BRL', 1590, 'published')",
+        )
+        .bind(product_id)
+        .execute(&pool)
+        .await
+        .expect("publish order offer");
+
+        let app = router(pool.clone());
+        let body = format!(
+            r#"{{"external_user_id":"{external_user_id}","idempotency_key":"order-{suffix}","lines":[{{"sku":"{sku}","offer_version":1,"quantity":2}}]}}"#
+        );
+        let created = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/orders")
+                    .header(AUTHORIZATION, format!("Bearer {}", integration.token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.clone()))
+                    .expect("build order request"),
+            )
+            .await
+            .expect("execute order request");
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let created_body = created
+            .into_body()
+            .collect()
+            .await
+            .expect("collect created order response")
+            .to_bytes();
+        let created_text = String::from_utf8(created_body.to_vec())
+            .expect("order response is UTF-8");
+        assert!(created_text.contains(r#""currency":"BRL""#));
+        assert!(created_text.contains(r#""total_amount":"3180""#));
+        assert!(created_text.contains(r#""status":"pending_payment""#));
+        assert!(created_text.contains(r#""replayed":false"#));
+
+        let replay = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/orders")
+                    .header(AUTHORIZATION, format!("Bearer {}", integration.token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .expect("build order replay request"),
+            )
+            .await
+            .expect("execute order replay");
+        assert_eq!(replay.status(), StatusCode::OK);
+        let replay_body = replay
+            .into_body()
+            .collect()
+            .await
+            .expect("collect order replay response")
+            .to_bytes();
+        assert!(
+            String::from_utf8(replay_body.to_vec())
+                .expect("replay response is UTF-8")
+                .contains(r#""replayed":true"#)
+        );
+
+        let no_scope = create_integration(
+            &pool,
+            CreateIntegration {
+                name: "Order scope denied".to_owned(),
+                platform: "order-denied".to_owned(),
+                scopes: vec![IntegrationScope::IdentityRead],
+                expires_at: None,
+            },
+        )
+        .await
+        .expect("create integration without order scope");
+        let forbidden = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/orders")
+                    .header(AUTHORIZATION, format!("Bearer {}", no_scope.token))
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .expect("build forbidden order request"),
+            )
+            .await
+            .expect("execute forbidden order request");
+        assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+        pool.close().await;
+    }
+
 }
