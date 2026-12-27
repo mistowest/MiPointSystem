@@ -770,6 +770,27 @@ mod tests {
             attach_provider_reference(&pool, first.attempt_id, "zpay", "different-reference").await,
             Err(PaymentError::ProviderReferenceConflict)
         ));
+        let lookup = find_payment_attempt_for_provider_event(
+            &pool,
+            "zpay",
+            Some(&format!("zpay-ref-{suffix}")),
+            Some(&first.provider_idempotency_key),
+        )
+        .await
+        .expect("resolve provider webhook identifiers")
+        .expect("find payment attempt");
+        assert_eq!(lookup.attempt_id, first.attempt_id);
+        assert_eq!(lookup.amount, 2450);
+        assert!(matches!(
+            find_payment_attempt_for_provider_event(
+                &pool,
+                "zpay",
+                Some(&format!("zpay-ref-{suffix}")),
+                Some("mpt-wrong-attempt"),
+            )
+            .await,
+            Err(PaymentError::ProviderReferenceConflict)
+        ));
 
         let replay = create_payment_attempt(&pool, request.clone())
             .await
