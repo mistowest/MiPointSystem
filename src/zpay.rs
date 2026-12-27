@@ -618,7 +618,6 @@ mod tests {
         );
     }
 
-
     #[tokio::test]
     async fn retrieves_existing_payment_by_provider_reference() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
