@@ -19,6 +19,7 @@ psql_cmd=(psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1)
 "${psql_cmd[@]}" -f "$root/migrations/0011_commerce_payments.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0012_order_read_scope.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0013_zpay_reconciliation_tracking.sql"
+"${psql_cmd[@]}" -f "$root/migrations/0014_commerce_fulfillment_outbox.sql"
 
 user_id="00000000-0000-4000-8000-000000000001"
 wallet_id="00000000-0000-4000-8000-000000000002"
@@ -42,6 +43,7 @@ catalog_offer_id="00000000-0000-4000-8000-000000000061"
 commerce_order_id="00000000-0000-4000-8000-000000000070"
 payment_attempt_id="00000000-0000-4000-8000-000000000080"
 payment_event_id="00000000-0000-4000-8000-000000000081"
+fulfillment_task_id="00000000-0000-4000-8000-000000000090"
 
 "${psql_cmd[@]}" <<SQL
 INSERT INTO users (id) VALUES ('$user_id');
@@ -134,6 +136,9 @@ WHERE id = '$payment_attempt_id';
 UPDATE commerce_payment_attempts
    SET provider_reference = 'schema-provider-payment-01'
  WHERE id = '$payment_attempt_id';
+UPDATE commerce_orders SET status = 'paid' WHERE id = '$commerce_order_id';
+INSERT INTO commerce_fulfillment_tasks (id, order_id)
+VALUES ('$fulfillment_task_id', '$commerce_order_id');
 COMMIT;
 
 -- Fund a 100 MPT allocation and consume 40 MPT through a reward grant.
@@ -394,6 +399,24 @@ expect_failure "truncate immutable payment events" -c "
 TRUNCATE commerce_payment_events;
 "
 
+expect_failure "rewrite immutable fulfillment task identity" -c "
+UPDATE commerce_fulfillment_tasks SET order_id = '00000000-0000-4000-8000-000000000091'
+WHERE id = '$fulfillment_task_id';
+"
+
+expect_failure "delete durable fulfillment task" -c "
+DELETE FROM commerce_fulfillment_tasks WHERE id = '$fulfillment_task_id';
+"
+
+expect_failure "truncate fulfillment task outbox" -c "
+TRUNCATE commerce_fulfillment_tasks;
+"
+
+expect_failure "claim fulfillment task without lease metadata" -c "
+UPDATE commerce_fulfillment_tasks SET status = 'processing'
+WHERE id = '$fulfillment_task_id';
+"
+
 expect_failure "rewrite immutable commerce order total" -c "
 UPDATE commerce_orders SET total_amount = 1 WHERE id = '$commerce_order_id';
 "
@@ -446,4 +469,4 @@ VALUES
 COMMIT;
 "
 
-echo "All PostgreSQL ledger, Rewards treasury, integration authentication, wallet reservation, catalog, commerce order, and Z.PAY reconciliation schema tests passed."
+echo "All PostgreSQL ledger, Rewards treasury, integration authentication, wallet reservation, catalog, commerce order, payment, and fulfillment outbox schema tests passed."
