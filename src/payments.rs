@@ -20,6 +20,7 @@ pub struct PaymentAttemptReceipt {
     pub order_reference: String,
     pub provider: String,
     pub provider_idempotency_key: String,
+    pub provider_reference: Option<String>,
     pub currency: String,
     pub amount: i64,
     pub status: String,
@@ -106,6 +107,7 @@ struct ExistingAttemptRow {
     id: Uuid,
     provider: String,
     provider_idempotency_key: String,
+    provider_reference: Option<String>,
     currency: String,
     amount: i64,
     status: String,
@@ -175,7 +177,7 @@ pub async fn create_payment_attempt(
             .await?;
 
     let existing = sqlx::query_as::<_, ExistingAttemptRow>(
-        "SELECT id, provider, provider_idempotency_key, currency, amount, status, request_hash
+        "SELECT id, provider, provider_idempotency_key, provider_reference, currency, amount, status, request_hash
            FROM commerce_payment_attempts
           WHERE idempotency_scope = $1 AND idempotency_key = $2",
     )
@@ -194,6 +196,7 @@ pub async fn create_payment_attempt(
             order_reference: request.order_reference,
             provider: existing.provider,
             provider_idempotency_key: existing.provider_idempotency_key,
+            provider_reference: existing.provider_reference,
             currency: existing.currency,
             amount: existing.amount,
             status: existing.status,
@@ -224,7 +227,7 @@ pub async fn create_payment_attempt(
             (id, order_id, provider, provider_idempotency_key, currency, amount,
              idempotency_scope, idempotency_key, request_hash)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-         RETURNING id, provider, provider_idempotency_key, currency, amount, status, request_hash",
+         RETURNING id, provider, provider_idempotency_key, provider_reference, currency, amount, status, request_hash",
     )
     .bind(attempt_id)
     .bind(order.id)
@@ -244,11 +247,100 @@ pub async fn create_payment_attempt(
         order_reference: request.order_reference,
         provider: attempt.provider,
         provider_idempotency_key: attempt.provider_idempotency_key,
+        provider_reference: attempt.provider_reference,
         currency: attempt.currency,
         amount: attempt.amount,
         status: attempt.status,
         replayed: false,
     })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaymentAttemptLookup {
+    pub attempt_id: Uuid,
+    pub provider_reference: Option<String>,
+    pub provider_idempotency_key: String,
+    pub currency: String,
+    pub amount: i64,
+    pub status: String,
+}
+
+/// Resolves a provider webhook by its persisted idempotency key and/or remote
+/// payment reference. If both identifiers are supplied they must identify the
+/// same attempt.
+pub async fn find_payment_attempt_for_provider_event(
+    pool: &PgPool,
+    provider: &str,
+    provider_reference: Option<&str>,
+    provider_idempotency_key: Option<&str>,
+) -> Result<Option<PaymentAttemptLookup>, PaymentError> {
+    if !(2..=32).contains(&provider.len())
+        || !provider
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_".contains(&byte))
+        || provider_reference.is_none() && provider_idempotency_key.is_none()
+    {
+        return Err(PaymentError::InvalidRequest);
+    }
+
+    let by_reference = if let Some(reference) = provider_reference {
+        Some(
+            sqlx::query_as::<_, ExistingAttemptRow>(
+                "SELECT id, provider, provider_idempotency_key, provider_reference,
+                        currency, amount, status, request_hash
+                   FROM commerce_payment_attempts
+                  WHERE provider = $1 AND provider_reference = $2",
+            )
+            .bind(provider)
+            .bind(reference)
+            .fetch_optional(pool)
+            .await?,
+        )
+        .flatten()
+    } else {
+        None
+    };
+
+    let by_key = if let Some(key) = provider_idempotency_key {
+        Some(
+            sqlx::query_as::<_, ExistingAttemptRow>(
+                "SELECT id, provider, provider_idempotency_key, provider_reference,
+                        currency, amount, status, request_hash
+                   FROM commerce_payment_attempts
+                  WHERE provider = $1 AND provider_idempotency_key = $2",
+            )
+            .bind(provider)
+            .bind(key)
+            .fetch_optional(pool)
+            .await?,
+        )
+        .flatten()
+    } else {
+        None
+    };
+
+    if let (Some(reference_attempt), Some(key_attempt)) = (&by_reference, &by_key) {
+        if reference_attempt.id != key_attempt.id {
+            return Err(PaymentError::ProviderReferenceConflict);
+        }
+    }
+    if provider_reference.is_some() && provider_idempotency_key.is_some()
+        && by_reference.is_some() != by_key.is_some()
+    {
+        return Err(PaymentError::ProviderReferenceConflict);
+    }
+
+    let Some(attempt) = by_key.or(by_reference) else {
+        return Ok(None);
+    };
+    Ok(Some(PaymentAttemptLookup {
+        attempt_id: attempt.id,
+        provider_reference: attempt.provider_reference,
+        provider_idempotency_key: attempt.provider_idempotency_key,
+        currency: attempt.currency,
+        amount: attempt.amount,
+        status: attempt.status,
+    }))
 }
 
 /// Attach the remote provider reference exactly once after a provider adapter
