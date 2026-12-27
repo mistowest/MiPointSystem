@@ -34,7 +34,7 @@ The scoped `POST /v1/wallet/purchases` endpoint is available to integrations wit
 
 ## Commerce design
 
-The catalog, order, payment, fulfillment, and entitlement boundaries are documented in [docs/COMMERCE_SPEC.md](docs/COMMERCE_SPEC.md). Order creation is enabled for integrations with `orders:create`. Z.PAY Pix checkout is enabled for integrations with `payments:write` when server-side credentials are configured. MPT checkout now uses the Core's two-minute wallet reservation lifecycle and promotional → earned → purchased consumption order. The durable fulfillment outbox and leased worker handoff are implemented; automatic product delivery, entitlements, refunds, and administrative catalog mutations remain pending.
+The catalog, order, payment, fulfillment, and entitlement boundaries are documented in [docs/COMMERCE_SPEC.md](docs/COMMERCE_SPEC.md). Order creation is enabled for integrations with `orders:create`. Z.PAY Pix checkout is enabled for integrations with `payments:write` when server-side credentials are configured. MPT checkout now uses the Core's two-minute wallet reservation lifecycle and promotional → earned → purchased consumption order. The durable fulfillment outbox and leased worker handoff are implemented; automatic product delivery, entitlements, refunds, and administrative catalog mutations remain pending. The authenticated worker endpoints and their `fulfillment:read` / `fulfillment:write` scopes are documented in [docs/FULFILLMENT_API.md](docs/FULFILLMENT_API.md).
 
 ## Ledger design
 
