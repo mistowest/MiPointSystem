@@ -110,7 +110,9 @@ struct AttemptStateRow {
 
 #[derive(FromRow)]
 struct ExistingEventRow {
+    attempt_id: Uuid,
     payload_hash: Vec<u8>,
+    disposition: String,
 }
 
 /// Creates an attempt using the immutable currency and amount of its order.
@@ -185,6 +187,18 @@ pub async fn create_payment_attempt(
     if order.status != "pending_payment" {
         return Err(PaymentError::OrderNotPayable);
     }
+    let active_attempt: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+            SELECT 1 FROM commerce_payment_attempts
+             WHERE order_id = $1 AND status IN ('pending', 'processing', 'manual_review')
+        )",
+    )
+    .bind(order.id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if active_attempt {
+        return Err(PaymentError::OrderNotPayable);
+    }
 
     let attempt = sqlx::query_as::<_, ExistingAttemptRow>(
         "INSERT INTO commerce_payment_attempts
@@ -243,7 +257,7 @@ pub async fn record_verified_payment_event(
             .await?;
 
     let existing = sqlx::query_as::<_, ExistingEventRow>(
-        "SELECT payload_hash
+        "SELECT attempt_id, payload_hash, disposition
            FROM commerce_payment_events
           WHERE provider = $1 AND provider_event_id = $2",
     )
@@ -253,19 +267,19 @@ pub async fn record_verified_payment_event(
     .await?;
 
     if let Some(existing) = existing {
-        if existing.payload_hash != payload_hash {
+        if existing.payload_hash != payload_hash || existing.attempt_id != request.attempt_id {
             return Err(PaymentError::EventConflict);
         }
         let status: String =
             sqlx::query_scalar("SELECT status FROM commerce_payment_attempts WHERE id = $1")
-                .bind(request.attempt_id)
+                .bind(existing.attempt_id)
                 .fetch_one(&mut *tx)
                 .await?;
         tx.commit().await?;
         return Ok(PaymentEventReceipt {
-            attempt_id: request.attempt_id,
+            attempt_id: existing.attempt_id,
             status,
-            disposition: "duplicate_state".to_owned(),
+            disposition: existing.disposition,
             replayed: true,
         });
     }
