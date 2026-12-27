@@ -682,16 +682,13 @@ async fn apply_zpay_payment_status(
     payment: &crate::zpay::ZPayPayment,
 ) -> Result<(), PaymentError> {
     let kind = match payment.status.as_str() {
-        "pending" | "processing" => VerifiedPaymentEventKind::Processing,
         "paid" => VerifiedPaymentEventKind::Succeeded,
         "failed" => VerifiedPaymentEventKind::Failed,
         "expired" => VerifiedPaymentEventKind::Cancelled,
+        "pending" | "processing" => return Ok(()),
         _ => return Ok(()),
     };
     let Some(amount) = payment.amount_cents else {
-        if kind == VerifiedPaymentEventKind::Processing {
-            return Ok(());
-        }
         return Err(PaymentError::AmountMismatch);
     };
     if amount != expected_amount {
