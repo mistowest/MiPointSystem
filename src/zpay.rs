@@ -329,6 +329,17 @@ pub fn verify_webhook_signature(
         .map_err(|_| WebhookVerificationError::SignatureMismatch)
 }
 
+
+pub(crate) fn encode_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(&mut encoded, "{byte:02x}").expect("writing to String cannot fail");
+    }
+    encoded
+}
+
 fn decode_hex(value: &str) -> Result<Vec<u8>, WebhookVerificationError> {
     if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(WebhookVerificationError::InvalidSignature);
@@ -472,12 +483,7 @@ mod tests {
         mac.update(timestamp.as_bytes());
         mac.update(b".");
         mac.update(body);
-        let signature = mac
-            .finalize()
-            .into_bytes()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
+        let signature = encode_hex(&mac.finalize().into_bytes());
 
         assert_eq!(
             verify_webhook_signature(secret, timestamp, &signature, body, 1_800_000_000),
