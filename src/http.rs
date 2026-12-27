@@ -661,9 +661,7 @@ async fn zpay_webhook(
         ("payment.created", "pending" | "processing") => VerifiedPaymentEventKind::Processing,
         ("payment.paid", "paid") => VerifiedPaymentEventKind::Succeeded,
         ("payment.failed", "failed") => VerifiedPaymentEventKind::Failed,
-        ("payment.expired", "expired") | ("payment.cancelled", "cancelled") => {
-            VerifiedPaymentEventKind::Cancelled
-        }
+        ("payment.expired", "expired") => VerifiedPaymentEventKind::Cancelled
         _ => return Err(StatusCode::BAD_REQUEST),
     };
     let amount = parse_brl_amount_cents(&envelope.data.amount)
