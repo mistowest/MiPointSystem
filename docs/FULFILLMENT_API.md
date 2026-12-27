@@ -11,7 +11,7 @@ Authorization: Bearer mpt_<key-id>.<secret>
 ## Authorization scopes
 
 - `fulfillment:read`: load an order snapshot while the caller owns an active task lease.
-- `fulfillment:write`: claim tasks, retry tasks, and confirm completion.
+- `fulfillment:write`: claim tasks, renew leases, retry tasks, and confirm completion.
 
 Grant only the scopes required by the worker. These scopes are independent of `orders:read` and `payments:write`.
 
@@ -76,6 +76,21 @@ Returns the order currency, total, and immutable line snapshots:
 
 The request succeeds only for the integration and worker that currently own the active lease. The database read holds a row-level share lock on the task until the snapshot transaction finishes, preventing concurrent lease reclamation during the read.
 
+## Renew an active lease
+
+`POST /v1/fulfillment/tasks/{task_id}/renew`
+
+Requires `fulfillment:write`.
+
+```json
+{
+  "worker_id": "delivery-worker-01",
+  "lease_seconds": 120
+}
+```
+
+Returns the new `locked_until` timestamp. Renewal is accepted only while the task is still processing, the lease is unexpired, and the worker and integration match. An expired lease cannot be resurrected; the worker must wait for a new claim. Lease duration is limited to 15–3600 seconds.
+
 ## Retry a task
 
 `POST /v1/fulfillment/tasks/{task_id}/retry`
@@ -116,7 +131,7 @@ Errors use a stable JSON envelope:
 
 | HTTP | Error | Meaning |
 |---:|---|---|
-| 400 | `invalid_request` | Invalid worker ID, bounds, delay, or delivery reference. |
+| 400 | `invalid_request` | Invalid worker ID, bounds, delay, lease duration, or delivery reference. |
 | 401 | — | Missing or invalid bearer token. |
 | 403 | `insufficient_scope` | Token lacks the required fulfillment scope. |
 | 404 | `task_not_found` | Task is not visible to this integration. |
