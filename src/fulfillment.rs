@@ -590,14 +590,8 @@ mod tests {
         .expect("renew active fulfillment lease");
         assert!(renewed_until > claimed[0].locked_until);
         assert!(matches!(
-            renew_fulfillment_lease(
-                &pool,
-                Uuid::new_v4(),
-                claimed[0].task_id,
-                "worker-a",
-                120
-            )
-            .await,
+            renew_fulfillment_lease(&pool, Uuid::new_v4(), claimed[0].task_id, "worker-a", 120)
+                .await,
             Err(FulfillmentError::LeaseNotOwned)
         ));
 

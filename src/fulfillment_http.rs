@@ -317,10 +317,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method(Method::POST)
-                    .uri(format!(
-                        "/v1/fulfillment/tasks/{}/renew",
-                        Uuid::new_v4()
-                    ))
+                    .uri(format!("/v1/fulfillment/tasks/{}/renew", Uuid::new_v4()))
                     .header(CONTENT_TYPE, "application/json")
                     .header(AUTHORIZATION, format!("Bearer {}", write_denied.token))
                     .body(Body::from(
