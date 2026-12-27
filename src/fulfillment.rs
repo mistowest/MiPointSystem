@@ -533,13 +533,7 @@ mod tests {
         assert_eq!(claimed[0].order_reference, order.order_reference);
         assert_eq!(claimed[0].attempt_count, 1);
         assert!(matches!(
-            load_fulfillment_order(
-                &pool,
-                Uuid::new_v4(),
-                claimed[0].task_id,
-                "worker-a"
-            )
-            .await,
+            load_fulfillment_order(&pool, Uuid::new_v4(), claimed[0].task_id, "worker-a").await,
             Err(FulfillmentError::LeaseNotOwned)
         ));
 
