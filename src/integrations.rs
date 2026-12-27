@@ -14,6 +14,7 @@ pub enum IntegrationScope {
     RewardsGrant,
     PaymentsWrite,
     CatalogRead,
+    OrdersCreate,
 }
 
 impl IntegrationScope {
@@ -27,6 +28,7 @@ impl IntegrationScope {
             Self::RewardsGrant => "rewards:grant",
             Self::PaymentsWrite => "payments:write",
             Self::CatalogRead => "catalog:read",
+            Self::OrdersCreate => "orders:create",
         }
     }
 }
@@ -339,6 +341,7 @@ fn parse_scope(value: &str) -> Result<IntegrationScope, IntegrationAuthError> {
         "rewards:grant" => Ok(IntegrationScope::RewardsGrant),
         "payments:write" => Ok(IntegrationScope::PaymentsWrite),
         "catalog:read" => Ok(IntegrationScope::CatalogRead),
+        "orders:create" => Ok(IntegrationScope::OrdersCreate),
         _ => Err(IntegrationAuthError::InvalidScopes),
     }
 }

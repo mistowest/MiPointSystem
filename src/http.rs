@@ -18,6 +18,7 @@ use crate::history::{TransactionCursor, WalletHistoryError, get_wallet_transacti
 use crate::integrations::{
     AuthenticatedIntegration, IntegrationAuthError, IntegrationScope, authenticate_integration,
 };
+use crate::orders::{CreateOrder, CreateOrderLine, OrderError, create_order};
 use crate::reservations::{
     PurchaseReservationError, ReserveWalletPurchase, complete_wallet_purchase_reservation,
     release_wallet_purchase_reservation, reserve_wallet_purchase,
@@ -64,6 +65,29 @@ struct WalletPurchaseReservationRequest {
     amount: i64,
     description: String,
     idempotency_key: String,
+}
+
+#[derive(Deserialize)]
+struct OrderLineRequest {
+    sku: String,
+    offer_version: i32,
+    quantity: i32,
+}
+
+#[derive(Deserialize)]
+struct OrderCreateRequest {
+    external_user_id: String,
+    idempotency_key: String,
+    lines: Vec<OrderLineRequest>,
+}
+
+#[derive(Serialize)]
+struct OrderResponse {
+    order_reference: String,
+    currency: String,
+    total_amount: String,
+    status: String,
+    replayed: bool,
 }
 
 #[derive(Deserialize)]
@@ -145,6 +169,7 @@ pub fn router(pool: PgPool) -> Router {
     let protected_api = Router::new()
         .route("/integration", get(current_integration))
         .route("/catalog", get(published_catalog))
+        .route("/orders", post(create_commerce_order))
         .route("/wallet", get(current_wallet))
         .route("/wallet/history", get(wallet_history))
         .route("/wallet/purchases", post(create_wallet_purchase))
@@ -267,6 +292,101 @@ async fn published_catalog(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "catalog_unavailable",
             ))
+        }
+    }
+}
+
+async fn create_commerce_order(
+    State(state): State<AppState>,
+    Extension(integration): Extension<AuthenticatedIntegration>,
+    Json(request): Json<OrderCreateRequest>,
+) -> Result<(StatusCode, Json<OrderResponse>), (StatusCode, Json<ApiErrorResponse>)> {
+    if integration
+        .require_scope(IntegrationScope::OrdersCreate)
+        .is_err()
+    {
+        return Err(api_error(StatusCode::FORBIDDEN, "insufficient_scope"));
+    }
+    let Some(platform) = integration.platform.as_deref() else {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "integration_platform_not_configured",
+        ));
+    };
+    let identity =
+        match get_wallet_by_identity(&state.db, platform, &request.external_user_id).await {
+            Ok(identity) => identity,
+            Err(WalletQueryError::InvalidExternalUserId) => {
+                return Err(api_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_external_user_id",
+                ));
+            }
+            Err(WalletQueryError::WalletNotFound) => {
+                return Err(api_error(StatusCode::NOT_FOUND, "customer_not_found"));
+            }
+            Err(error) => {
+                tracing::error!(%error, "order customer identity lookup failed");
+                return Err(api_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "identity_unavailable",
+                ));
+            }
+        };
+
+    let receipt = create_order(
+        &state.db,
+        CreateOrder {
+            integration_id: integration.integration_id,
+            user_id: identity.user_id,
+            platform: platform.to_owned(),
+            external_user_id: request.external_user_id,
+            idempotency_key: request.idempotency_key,
+            lines: request
+                .lines
+                .into_iter()
+                .map(|line| CreateOrderLine {
+                    sku: line.sku,
+                    offer_version: line.offer_version,
+                    quantity: line.quantity,
+                })
+                .collect(),
+        },
+    )
+    .await
+    .map_err(order_api_error)?;
+
+    let status = if receipt.replayed {
+        StatusCode::OK
+    } else {
+        StatusCode::CREATED
+    };
+    Ok((
+        status,
+        Json(OrderResponse {
+            order_reference: receipt.order_reference,
+            currency: receipt.currency,
+            total_amount: receipt.total_amount.to_string(),
+            status: receipt.status,
+            replayed: receipt.replayed,
+        }),
+    ))
+}
+
+fn order_api_error(error: OrderError) -> (StatusCode, Json<ApiErrorResponse>) {
+    match error {
+        OrderError::InvalidRequest => api_error(StatusCode::BAD_REQUEST, "invalid_order"),
+        OrderError::OfferUnavailable => api_error(StatusCode::CONFLICT, "offer_unavailable"),
+        OrderError::MixedCurrency => {
+            api_error(StatusCode::UNPROCESSABLE_ENTITY, "mixed_currency_order")
+        }
+        OrderError::AmountOverflow => {
+            api_error(StatusCode::UNPROCESSABLE_ENTITY, "order_total_overflow")
+        }
+        OrderError::IdempotencyConflict => api_error(StatusCode::CONFLICT, "idempotency_conflict"),
+        OrderError::Database(error) => {
+            tracing::error!(%error, "commerce order creation failed");
+            api_error(StatusCode::SERVICE_UNAVAILABLE, "orders_unavailable")
         }
     }
 }
@@ -1035,6 +1155,136 @@ mod tests {
             )
             .await
             .expect("execute forbidden catalog request");
+        assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn order_creation_route_is_scoped_and_idempotent() {
+        let Ok(database_url) = std::env::var("TEST_DATABASE_URL") else {
+            return;
+        };
+        let pool = PgPool::connect(&database_url)
+            .await
+            .expect("connect database");
+        let suffix = Uuid::new_v4().simple().to_string();
+        let platform = format!("order-http-{}", &suffix[..8]);
+        let external_user_id = format!("order-http-user-{suffix}");
+        register_verified_identity(&pool, &platform, &external_user_id)
+            .await
+            .expect("register order customer identity");
+        let integration = create_integration(
+            &pool,
+            CreateIntegration {
+                name: "Order creator".to_owned(),
+                platform,
+                scopes: vec![IntegrationScope::OrdersCreate],
+                expires_at: None,
+            },
+        )
+        .await
+        .expect("create order integration");
+        let sku = format!("HTTP-ORDER-{}", &suffix[..8].to_ascii_uppercase());
+        let product_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO catalog_products (sku, name, product_kind, status)
+             VALUES ($1, 'HTTP order product', 'digital', 'active')
+             RETURNING id",
+        )
+        .bind(&sku)
+        .fetch_one(&pool)
+        .await
+        .expect("create order product");
+        sqlx::query(
+            "INSERT INTO catalog_offers (product_id, version, currency, amount, status)
+             VALUES ($1, 1, 'BRL', 1590, 'published')",
+        )
+        .bind(product_id)
+        .execute(&pool)
+        .await
+        .expect("publish order offer");
+
+        let app = router(pool.clone());
+        let body = format!(
+            r#"{{"external_user_id":"{external_user_id}","idempotency_key":"order-{suffix}","lines":[{{"sku":"{sku}","offer_version":1,"quantity":2}}]}}"#
+        );
+        let created = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/orders")
+                    .header(AUTHORIZATION, format!("Bearer {}", integration.token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.clone()))
+                    .expect("build order request"),
+            )
+            .await
+            .expect("execute order request");
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let created_body = created
+            .into_body()
+            .collect()
+            .await
+            .expect("collect created order response")
+            .to_bytes();
+        let created_text =
+            String::from_utf8(created_body.to_vec()).expect("order response is UTF-8");
+        assert!(created_text.contains(r#""currency":"BRL""#));
+        assert!(created_text.contains(r#""total_amount":"3180""#));
+        assert!(created_text.contains(r#""status":"pending_payment""#));
+        assert!(created_text.contains(r#""replayed":false"#));
+
+        let replay = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/orders")
+                    .header(AUTHORIZATION, format!("Bearer {}", integration.token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .expect("build order replay request"),
+            )
+            .await
+            .expect("execute order replay");
+        assert_eq!(replay.status(), StatusCode::OK);
+        let replay_body = replay
+            .into_body()
+            .collect()
+            .await
+            .expect("collect order replay response")
+            .to_bytes();
+        assert!(
+            String::from_utf8(replay_body.to_vec())
+                .expect("replay response is UTF-8")
+                .contains(r#""replayed":true"#)
+        );
+
+        let no_scope = create_integration(
+            &pool,
+            CreateIntegration {
+                name: "Order scope denied".to_owned(),
+                platform: "order-denied".to_owned(),
+                scopes: vec![IntegrationScope::IdentityRead],
+                expires_at: None,
+            },
+        )
+        .await
+        .expect("create integration without order scope");
+        let forbidden = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/orders")
+                    .header(AUTHORIZATION, format!("Bearer {}", no_scope.token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"external_user_id":"scope-test-user","idempotency_key":"scope-test-order","lines":[{"sku":"HTTP-ORDER-TEST","offer_version":1,"quantity":1}]}"#,
+                    ))
+                    .expect("build forbidden order request"),
+            )
+            .await
+            .expect("execute forbidden order request");
         assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
         pool.close().await;
     }
