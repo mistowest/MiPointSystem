@@ -700,6 +700,10 @@ fn mpt_checkout_api_error(error: MptCheckoutError) -> (StatusCode, Json<ApiError
         MptCheckoutError::ReservationExpired => {
             api_error(StatusCode::CONFLICT, "mpt_reservation_expired_use_new_key")
         }
+        MptCheckoutError::Database(error) => {
+            tracing::error!(%error, "MPT checkout database error");
+            api_error(StatusCode::SERVICE_UNAVAILABLE, "payments_unavailable")
+        }
         MptCheckoutError::Payment(error) => payment_api_error(error),
         MptCheckoutError::Reservation(error) => match error {
             PurchaseReservationError::InvalidAmount | PurchaseReservationError::InvalidRequest => {
