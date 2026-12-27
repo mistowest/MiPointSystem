@@ -506,8 +506,13 @@ pub async fn record_verified_payment_event(
             {
                 next_status = "succeeded".to_owned();
                 disposition = "applied";
+            } else if attempt.status == "succeeded" && attempt.order_status == "paid" {
+                // A distinct but consistent success notification after payment
+                // has already been applied is an idempotent duplicate, not a conflict.
             } else if matches!(attempt.status.as_str(), "failed" | "cancelled")
-                || attempt.order_status != "pending_payment"
+                || (matches!(attempt.status.as_str(), "pending" | "processing")
+                    && attempt.order_status != "pending_payment")
+                || (attempt.status == "succeeded" && attempt.order_status != "paid")
             {
                 next_status = "manual_review".to_owned();
                 disposition = "manual_review";
