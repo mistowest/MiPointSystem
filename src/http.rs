@@ -497,7 +497,8 @@ async fn create_wallet_purchase(
         }
     };
 
-    let receipt = match apply_wallet_purchase(        &state.db,
+    let receipt = match apply_wallet_purchase(
+        &state.db,
         ApplyWalletPurchase {
             wallet_id: wallet.wallet_id,
             amount: request.amount,
@@ -995,7 +996,8 @@ mod tests {
                 Request::builder()
                     .uri("/v1/catalog")
                     .header(AUTHORIZATION, format!("Bearer {}", integration.token))
-                    .body(Body::empty())                    .expect("build catalog request"),
+                    .body(Body::empty())
+                    .expect("build catalog request"),
             )
             .await
             .expect("execute catalog request");
