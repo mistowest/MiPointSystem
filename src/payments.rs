@@ -567,6 +567,15 @@ pub async fn record_verified_payment_event(
             .await?;
             next_status = "manual_review".to_owned();
             disposition = "manual_review";
+        } else {
+            sqlx::query(
+                "INSERT INTO commerce_fulfillment_tasks (order_id)
+                 VALUES ($1)
+                 ON CONFLICT (order_id) DO NOTHING",
+            )
+            .bind(attempt.order_id)
+            .execute(&mut *tx)
+            .await?;
         }
     }
 
