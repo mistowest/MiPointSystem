@@ -14,7 +14,8 @@ use uuid::Uuid;
 use crate::{
     fulfillment::{
         FulfillmentError, FulfillmentOrder, FulfillmentTask, claim_fulfillment_tasks,
-        complete_fulfillment_task, load_fulfillment_order, retry_fulfillment_task,
+        complete_fulfillment_task, load_fulfillment_order, renew_fulfillment_lease,
+        retry_fulfillment_task,
     },
     integrations::{
         AuthenticatedIntegration, IntegrationAuthError, IntegrationScope, authenticate_integration,
@@ -45,6 +46,17 @@ struct RetryTaskRequest {
     delay_seconds: i64,
 }
 
+#[derive(Deserialize)]
+struct RenewLeaseRequest {
+    worker_id: String,
+    lease_seconds: i64,
+}
+
+#[derive(Serialize)]
+struct RenewLeaseResponse {
+    locked_until: chrono::DateTime<chrono::Utc>,
+}
+
 #[derive(Serialize)]
 struct ApiError {
     error: &'static str,
@@ -59,6 +71,7 @@ pub fn router(pool: PgPool) -> Router {
             post(complete_task),
         )
         .route("/v1/fulfillment/tasks/{task_id}/retry", post(retry_task))
+        .route("/v1/fulfillment/tasks/{task_id}/renew", post(renew_lease))
         .layer(DefaultBodyLimit::max(65_536))
         .route_layer(middleware::from_fn_with_state(
             pool.clone(),
@@ -165,6 +178,25 @@ async fn retry_task(
     .await
     .map_err(map_fulfillment_error)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn renew_lease(
+    State(pool): State<PgPool>,
+    Extension(integration): Extension<AuthenticatedIntegration>,
+    Path(task_id): Path<Uuid>,
+    Json(request): Json<RenewLeaseRequest>,
+) -> Result<Json<RenewLeaseResponse>, (StatusCode, Json<ApiError>)> {
+    require_scope(&integration, IntegrationScope::FulfillmentWrite)?;
+    let locked_until = renew_fulfillment_lease(
+        &pool,
+        integration.integration_id,
+        task_id,
+        &request.worker_id,
+        request.lease_seconds,
+    )
+    .await
+    .map_err(map_fulfillment_error)?;
+    Ok(Json(RenewLeaseResponse { locked_until }))
 }
 
 fn require_scope(
