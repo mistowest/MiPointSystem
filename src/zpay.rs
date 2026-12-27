@@ -154,7 +154,10 @@ impl ZPayClient {
         let client_secret = reqwest::header::HeaderValue::try_from(client_secret.as_str())
             .map_err(|_| ZPayError::InvalidCredentials)?;
 
-        let client = Client::builder().timeout(Duration::from_secs(30)).build()?;
+        let client = Client::builder()
+            .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
         Ok(Self {
             client,
             base_url: base_url.trim_end_matches('/').to_owned(),
