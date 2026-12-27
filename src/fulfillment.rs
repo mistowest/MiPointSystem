@@ -1,8 +1,9 @@
+use serde::Serialize;
 use sqlx::{FromRow, PgPool};
 use thiserror::Error;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FulfillmentTask {
     pub task_id: Uuid,
     pub order_id: Uuid,
@@ -15,7 +16,7 @@ pub struct FulfillmentTask {
     pub locked_until: chrono::DateTime<chrono::Utc>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FulfillmentLine {
     pub line_number: i16,
     pub sku: String,
@@ -24,7 +25,7 @@ pub struct FulfillmentLine {
     pub quantity: i32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FulfillmentOrder {
     pub task_id: Uuid,
     pub order_reference: String,
@@ -33,7 +34,7 @@ pub struct FulfillmentOrder {
     pub lines: Vec<FulfillmentLine>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FulfillmentCompletion {
     pub task_id: Uuid,
     pub order_reference: String,
