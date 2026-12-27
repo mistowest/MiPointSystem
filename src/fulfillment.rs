@@ -285,12 +285,11 @@ pub async fn complete_fulfillment_task(
     .await?
     .ok_or(FulfillmentError::TaskNotFound)?;
 
-    let order_reference: String = sqlx::query_scalar(
-        "SELECT order_reference FROM commerce_orders WHERE id = $1 FOR UPDATE",
-    )
-    .bind(task.order_id)
-    .fetch_one(&mut *tx)
-    .await?;
+    let order_reference: String =
+        sqlx::query_scalar("SELECT order_reference FROM commerce_orders WHERE id = $1 FOR UPDATE")
+            .bind(task.order_id)
+            .fetch_one(&mut *tx)
+            .await?;
 
     if task.status == "completed" {
         if task.delivery_reference.as_deref() != Some(delivery_reference) {
@@ -394,7 +393,6 @@ pub async fn retry_fulfillment_task(
     Ok(())
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -427,7 +425,10 @@ mod tests {
             CreateIntegration {
                 name: "Fulfillment test integration".to_owned(),
                 platform: platform.clone(),
-                scopes: vec![IntegrationScope::OrdersCreate, IntegrationScope::PaymentsWrite],
+                scopes: vec![
+                    IntegrationScope::OrdersCreate,
+                    IntegrationScope::PaymentsWrite,
+                ],
                 expires_at: None,
             },
         )
@@ -514,9 +515,10 @@ mod tests {
         .expect("count fulfillment tasks");
         assert_eq!(queued, 1);
 
-        let claimed = claim_fulfillment_tasks(&pool, integration.integration_id, "worker-a", 10, 60)
-            .await
-            .expect("claim fulfillment task");
+        let claimed =
+            claim_fulfillment_tasks(&pool, integration.integration_id, "worker-a", 10, 60)
+                .await
+                .expect("claim fulfillment task");
         assert_eq!(claimed.len(), 1);
         assert_eq!(claimed[0].order_reference, order.order_reference);
         assert_eq!(claimed[0].attempt_count, 1);
@@ -593,13 +595,12 @@ mod tests {
             Err(FulfillmentError::CompletionConflict)
         ));
 
-        let status: String = sqlx::query_scalar(
-            "SELECT status FROM commerce_orders WHERE order_reference = $1",
-        )
-        .bind(&order.order_reference)
-        .fetch_one(&pool)
-        .await
-        .expect("read final order status");
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM commerce_orders WHERE order_reference = $1")
+                .bind(&order.order_reference)
+                .fetch_one(&pool)
+                .await
+                .expect("read final order status");
         assert_eq!(status, "fulfilled");
         pool.close().await;
     }
