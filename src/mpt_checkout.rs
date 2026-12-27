@@ -194,35 +194,25 @@ pub async fn pay_order_with_mpt(
             record_reservation_failure(pool, &attempt, &reservation, "expired").await?;
             return Err(MptCheckoutError::ReservationExpired);
         }
-        Err(
-            error @ (PurchaseReservationError::WalletInactive
-            | PurchaseReservationError::UserUnavailable
-            | PurchaseReservationError::WalletNotFound
-            | PurchaseReservationError::InsufficientFunds
-            | PurchaseReservationError::LedgerAccountNotFound),
-        ) => {
-            release_wallet_purchase_reservation(
-                pool,
-                integration_id,
-                reservation.reservation_id,
-            )
-            .await?;
-            record_reservation_failure(pool, &attempt, &reservation, "released").await?;
-            return match error {
-                PurchaseReservationError::WalletInactive => {
-                    Err(MptCheckoutError::WalletInactive)
-                }
-                PurchaseReservationError::UserUnavailable => {
-                    Err(MptCheckoutError::UserUnavailable)
-                }
-                PurchaseReservationError::WalletNotFound => {
-                    Err(MptCheckoutError::WalletNotFound)
-                }
-                PurchaseReservationError::InsufficientFunds => {
-                    Err(MptCheckoutError::InsufficientFunds)
-                }
-                _ => Err(MptCheckoutError::Reservation(error)),
-            };
+        Err(PurchaseReservationError::WalletInactive) => {
+            release_and_fail_reservation(pool, integration_id, &attempt, &reservation).await?;
+            return Err(MptCheckoutError::WalletInactive);
+        }
+        Err(PurchaseReservationError::UserUnavailable) => {
+            release_and_fail_reservation(pool, integration_id, &attempt, &reservation).await?;
+            return Err(MptCheckoutError::UserUnavailable);
+        }
+        Err(PurchaseReservationError::WalletNotFound) => {
+            release_and_fail_reservation(pool, integration_id, &attempt, &reservation).await?;
+            return Err(MptCheckoutError::WalletNotFound);
+        }
+        Err(PurchaseReservationError::InsufficientFunds) => {
+            release_and_fail_reservation(pool, integration_id, &attempt, &reservation).await?;
+            return Err(MptCheckoutError::InsufficientFunds);
+        }
+        Err(error @ PurchaseReservationError::LedgerAccountNotFound) => {
+            release_and_fail_reservation(pool, integration_id, &attempt, &reservation).await?;
+            return Err(MptCheckoutError::Reservation(error));
         }
         Err(error) => return Err(MptCheckoutError::Reservation(error)),
     };
@@ -327,6 +317,28 @@ pub async fn reconcile_mpt_payment_attempts(
     }
 
     Ok(reconciled)
+}
+
+
+async fn release_and_fail_reservation(
+    pool: &PgPool,
+    integration_id: Uuid,
+    attempt: &PaymentAttemptReceipt,
+    reservation: &PurchaseReservationReceipt,
+) -> Result<(), MptCheckoutError> {
+    match release_wallet_purchase_reservation(
+        pool,
+        integration_id,
+        reservation.reservation_id,
+    )
+    .await
+    {
+        Ok(_) | Err(PurchaseReservationError::ReservationNotPending)
+        | Err(PurchaseReservationError::ReservationExpired) => {}
+        Err(error) => return Err(MptCheckoutError::Reservation(error)),
+    }
+    record_reservation_failure(pool, attempt, reservation, "released").await?;
+    Ok(())
 }
 
 async fn record_reservation_failure(
