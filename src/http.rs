@@ -37,6 +37,7 @@ struct AppState {
     db: PgPool,
     zpay: Option<ZPayClient>,
     zpay_webhook_secret: Option<String>,
+    zpay_sandbox_webhook_secret: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -131,6 +132,7 @@ struct ZPayWebhookData {
     amount: serde_json::Number,
     payment_method: Option<String>,
     idempotency_key: Option<String>,
+    livemode: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -218,10 +220,14 @@ pub fn router(pool: PgPool) -> Router {
     let zpay_webhook_secret = std::env::var("ZPAY_WEBHOOK_SECRET")
         .ok()
         .filter(|secret| !secret.trim().is_empty());
+    let zpay_sandbox_webhook_secret = std::env::var("ZPAY_SANDBOX_WEBHOOK_SECRET")
+        .ok()
+        .filter(|secret| !secret.trim().is_empty());
     let state = AppState {
         db: pool.clone(),
         zpay,
         zpay_webhook_secret,
+        zpay_sandbox_webhook_secret,
     };
     let public_api = Router::new()
         .route("/webhooks/zpay", post(zpay_webhook))
@@ -524,7 +530,7 @@ async fn create_order_pix(
         &state.db,
         CreatePaymentAttempt {
             order_reference: order_reference.clone(),
-            provider: "zpay".to_owned(),
+            provider: zpay.provider_key().to_owned(),
             idempotency_key: request.idempotency_key,
             request_context: format!(
                 "payer_name:{}:{}:description:{}:{}",
@@ -556,12 +562,18 @@ async fn create_order_pix(
     attach_provider_reference(
         &state.db,
         attempt.attempt_id,
-        "zpay",
+        zpay.provider_key(),
         &payment.payment_id,
     )
     .await
     .map_err(payment_api_error)?;
-    apply_zpay_payment_status(&state.db, attempt.attempt_id, attempt.amount, &payment)
+    apply_zpay_payment_status(
+        &state.db,
+        zpay.provider_key(),
+        attempt.attempt_id,
+        attempt.amount,
+        &payment,
+    )
         .await
         .map_err(payment_api_error)?;
 
@@ -582,7 +594,16 @@ async fn zpay_webhook(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<StatusCode, StatusCode> {
-    let Some(secret) = state.zpay_webhook_secret.as_deref() else {
+    let sandbox = headers
+        .get("x-zpay-sandbox")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value == "1");
+    let secret = if sandbox {
+        state.zpay_sandbox_webhook_secret.as_deref()
+    } else {
+        state.zpay_webhook_secret.as_deref()
+    };
+    let Some(secret) = secret else {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     };
     let timestamp = headers
@@ -612,6 +633,18 @@ async fn zpay_webhook(
     if event_header != envelope.event {
         return Err(StatusCode::BAD_REQUEST);
     }
+    let event_name = if sandbox {
+        if envelope.livemode != Some(false) || !envelope.event.starts_with("sandbox.") {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        &envelope.event["sandbox.".len()..]
+    } else {
+        if envelope.livemode == Some(false) || envelope.event.starts_with("sandbox.") {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        envelope.event.as_str()
+    };
+    let provider = if sandbox { "zpay_sandbox" } else { "zpay" };
     if envelope
         .data
         .payment_method
@@ -621,7 +654,7 @@ async fn zpay_webhook(
         return Err(StatusCode::BAD_REQUEST);
     }
 
-    let kind = match (envelope.event.as_str(), envelope.data.status.as_str()) {
+    let kind = match (event_name, envelope.data.status.as_str()) {
         ("payment.created", "pending" | "processing") => VerifiedPaymentEventKind::Processing,
         ("payment.paid", "paid") => VerifiedPaymentEventKind::Succeeded,
         ("payment.failed", "failed") => VerifiedPaymentEventKind::Failed,
@@ -634,7 +667,7 @@ async fn zpay_webhook(
         .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
     let attempt = find_payment_attempt_for_provider_event(
         &state.db,
-        "zpay",
+        provider,
         Some(&envelope.data.id),
         envelope.data.idempotency_key.as_deref(),
     )
@@ -652,7 +685,7 @@ async fn zpay_webhook(
         );
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
-    attach_provider_reference(&state.db, attempt.attempt_id, "zpay", &envelope.data.id)
+    attach_provider_reference(&state.db, attempt.attempt_id, provider, &envelope.data.id)
         .await
         .map_err(payment_webhook_status)?;
 
@@ -661,7 +694,7 @@ async fn zpay_webhook(
         &state.db,
         RecordVerifiedPaymentEvent {
             attempt_id: attempt.attempt_id,
-            provider: "zpay".to_owned(),
+            provider: provider.to_owned(),
             provider_event_id: event_id,
             kind,
             currency: "BRL".to_owned(),
@@ -677,6 +710,7 @@ async fn zpay_webhook(
 
 async fn apply_zpay_payment_status(
     pool: &PgPool,
+    provider: &str,
     attempt_id: Uuid,
     expected_amount: i64,
     payment: &crate::zpay::ZPayPayment,
@@ -699,7 +733,7 @@ async fn apply_zpay_payment_status(
         pool,
         RecordVerifiedPaymentEvent {
             attempt_id,
-            provider: "zpay".to_owned(),
+            provider: provider.to_owned(),
             provider_event_id: format!("sync:{}:{}", payment.payment_id, payment.status),
             kind,
             currency: "BRL".to_owned(),
