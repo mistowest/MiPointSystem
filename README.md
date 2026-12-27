@@ -73,6 +73,7 @@ The service applies pending SQLx migrations on startup.
 - `GET http://localhost:3000/v1/integration` (Bearer token required)
 - `GET http://localhost:3000/v1/catalog` (`catalog:read` scope required; returns active products and published offers)
 - `POST http://localhost:3000/v1/orders` (`orders:create` scope required; requires `external_user_id`, `idempotency_key`, and a `lines` array containing `sku`, `offer_version`, and `quantity`; creates a pending-payment order only)
+- `GET http://localhost:3000/v1/orders/{order_reference}` (`orders:read` scope required; returns immutable line snapshots and current order/payment-attempt statuses, scoped to the creating integration and platform)
 - `POST http://localhost:3000/v1/orders/{order_reference}/pix` (`payments:write` scope required; requires `payer_name` and `idempotency_key`; `description` is optional; creates or retrieves the same Z.PAY Pix charge on retries)
 - `POST http://localhost:3000/v1/webhooks/zpay` (public provider callback; requires valid Z.PAY timestamp, event, algorithm, and HMAC signature headers)
 - `GET http://localhost:3000/v1/wallet?external_user_id=<platform-user-id>` (`wallet:read` scope required)
