@@ -1976,7 +1976,7 @@ mod tests {
             CreateIntegration {
                 name: "Z.PAY webhook test".to_owned(),
                 platform: platform.clone(),
-                scopes: vec![IntegrationScope::OrdersCreate],
+                scopes: vec![IntegrationScope::OrdersCreate, IntegrationScope::OrdersRead],
                 expires_at: None,
             },
         )
@@ -2107,6 +2107,31 @@ mod tests {
                 .await
                 .expect("read webhook attempt status");
         assert_eq!(attempt_status, "succeeded");
+
+        let app = router(pool.clone());
+        let order_response = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/v1/orders/{}", order.order_reference))
+                    .header(AUTHORIZATION, format!("Bearer {}", integration.token))
+                    .body(Body::empty())
+                    .expect("build order status request"),
+            )
+            .await
+            .expect("execute order status request");
+        assert_eq!(order_response.status(), StatusCode::OK);
+        let order_body = order_response
+            .into_body()
+            .collect()
+            .await
+            .expect("collect order status response")
+            .to_bytes();
+        let order_json = String::from_utf8(order_body.to_vec())
+            .expect("order status response is UTF-8");
+        assert!(order_json.contains(r#""status":"paid""#));
+        assert!(order_json.contains(r#""provider":"zpay_sandbox""#));
+        assert!(order_json.contains(r#""status":"succeeded""#));
         pool.close().await;
     }
 
