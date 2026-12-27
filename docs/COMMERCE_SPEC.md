@@ -1,6 +1,6 @@
 # Commerce Domain Specification
 
-**Status:** Order creation and Z.PAY Pix checkout with signed webhook processing implemented; MPT checkout, fulfillment, refunds, and entitlement mutations remain disabled.  
+**Status:** Order creation, Z.PAY Pix checkout, signed webhooks, and reservation-backed MPT checkout implemented; fulfillment, refunds, and entitlement mutations remain disabled.  
 **Scope:** Catalog, orders, payment linkage, fulfillment, and entitlements in MiPointSystem.
 
 ## 1. Domain boundaries
@@ -63,14 +63,14 @@ A timeout is not proof of payment failure. Expired pending orders may be cancell
 Commerce must not treat a browser redirect, client callback, or unverified webhook as proof of payment.
 
 - BRL payments are confirmed only by the payment adapter after provider authentication/signature validation and authoritative status verification.
-- MPT payments use the Core wallet purchase operation or reservation lifecycle. A completed reservation is the debit confirmation; a pending reservation is not payment.
+- MPT checkout is exposed through `POST /v1/orders/{order_reference}/mpt` with `payments:write`. It creates an idempotent `mipoint` attempt, reserves the immutable order amount using the Core's two-minute reservation lifecycle, completes the reservation, then records payment success. Spending priority remains promotional → earned → purchased. A pending reservation is not payment; a reconciliation worker recovers committed, expired, released, or orphaned attempts after process interruption.
 - Payment attempts have provider-neutral IDs and idempotency keys, with provider-specific identifiers stored separately. The internal foundation snapshots the order currency/amount, persists a stable provider idempotency key before any outbound request, allows one active attempt per order, and protects provider references from replacement.
 - Provider events are append-only, deduplicated by provider event ID, payload-hashed (raw payloads are not retained), and processed idempotently. The Z.PAY webhook verifies the timestamped HMAC-SHA256 signature over the exact raw body before calling the internal verified-event service.
 - Late success after a failed/cancelled attempt or a closed order is recorded for manual review; it must not silently mark the order paid. Z.PAY Pix checkout is exposed only through the authenticated payments:write route; order status and payment attempts are readable only with orders:read and the same integration/platform binding. The webhook is public but signature-verified and body-size limited.
 - Payment amount and currency must match the immutable order total exactly before the order can become paid.
 - Provider credentials are deployment secrets and must never be stored in catalog/order rows or logs.
 
-The current Z.PAY adapter creates and retrieves Pix charges through the provider API, uses a persisted provider idempotency key across uncertain retries, and accepts payment.created, payment.paid, payment.failed, and payment.expired events only after signature and snapshot validation. Production and sandbox attempts use separate provider namespaces and webhook secrets. Sandbox events additionally require X-ZPay-Sandbox: 1, a sandbox. event prefix, and livemode=false. Pix amounts are constrained to the provider's documented R$ 2–R$ 2,000 range; provider expiry cancels the attempt but does not automatically cancel the order. Provider settlement timing, fee accounting, refunds, chargebacks, and MPT checkout remain outside this implementation.
+The current Z.PAY adapter creates and retrieves Pix charges through the provider API, uses a persisted provider idempotency key across uncertain retries, and accepts payment.created, payment.paid, payment.failed, and payment.expired events only after signature and snapshot validation. Production and sandbox attempts use separate provider namespaces and webhook secrets. Sandbox events additionally require X-ZPay-Sandbox: 1, a sandbox. event prefix, and livemode=false. Pix amounts are constrained to the provider's documented R$ 2–R$ 2,000 range; provider expiry cancels the attempt but does not automatically cancel the order. Provider settlement timing, fee accounting, refunds, and chargebacks remain outside this implementation.
 
 ## 5. Entitlements and fulfillment
 
@@ -116,7 +116,7 @@ No automated refund or entitlement-revocation endpoint should be enabled until t
 2. [x] Add scoped order creation with immutable catalog snapshots and idempotency, without claiming payment success.
 3. [x] Add internal provider-neutral payment attempts and verified event inbox.
 4. [x] Add Z.PAY Pix charge creation, retry-safe provider idempotency, signed webhook processing, and scoped order status reads.
-5. Integrate MPT checkout using the existing wallet reservation lifecycle; do not treat a Z.PAY Pix payment as an MPT wallet credit.
+5. [x] Integrate MPT checkout using the existing wallet reservation lifecycle; do not treat a Z.PAY Pix payment as an MPT wallet credit.
 6. Add idempotent fulfillment jobs and entitlement records.
 7. Add refund/dispute workflows only after product-specific revocation and accounting policies are approved.
 
@@ -129,7 +129,7 @@ The following are deliberately not guessed by this technical contract:
 - Whether catalog offers may be priced in both BRL and MPT at launch.
 - Whether any offer has finite inventory, and how inventory is reserved/released.
 - Pending-order expiration and late-payment handling rules.
-- Whether MPT is accepted as a payment method for catalog items, and which reservation-to-order flow is authoritative.
+- [x] MPT is an accepted payment method for MPT-priced orders; the Core wallet reservation lifecycle is authoritative for debits.
 - Per-product refund eligibility and entitlement revocation/retention policy.
 - Which administrative roles may publish products, adjust offers, fulfill manually, and approve refunds.
 
