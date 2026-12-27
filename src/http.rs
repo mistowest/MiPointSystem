@@ -1520,6 +1520,7 @@ mod tests {
     use super::*;
     use crate::identity::register_verified_identity;
     use crate::integrations::{CreateIntegration, IntegrationScope, create_integration};
+    use crate::mpt_checkout::reconcile_mpt_payment_attempts;
     use crate::orders::{CreateOrder, CreateOrderLine, create_order};
     use crate::payments::{CreatePaymentAttempt, create_payment_attempt};
     use crate::transactions::{
@@ -2527,6 +2528,100 @@ mod tests {
         .await
         .expect("read remaining purchased balance");
         assert_eq!(remaining_purchased, 50);
+
+        let worker_sku = format!("MPT-WORKER-{}", &suffix[..8].to_ascii_uppercase());
+        sqlx::query(
+            "INSERT INTO catalog_products (sku, name, product_kind, status)
+             VALUES ($1, 'MPT worker product', 'digital', 'active')",
+        )
+        .bind(&worker_sku)
+        .execute(&pool)
+        .await
+        .expect("create MPT worker product");
+        sqlx::query(
+            "INSERT INTO catalog_offers (product_id, version, currency, amount, status)
+             SELECT id, 1, 'MPT', 25, 'published'
+               FROM catalog_products WHERE sku = $1",
+        )
+        .bind(&worker_sku)
+        .execute(&pool)
+        .await
+        .expect("publish MPT worker offer");
+        let worker_order = create_order(
+            &pool,
+            CreateOrder {
+                integration_id: integration.integration_id,
+                user_id: identity.user_id,
+                platform: platform.clone(),
+                external_user_id: external_user_id.clone(),
+                idempotency_key: format!("mpt-worker-order-{suffix}"),
+                lines: vec![CreateOrderLine {
+                    sku: worker_sku,
+                    offer_version: 1,
+                    quantity: 1,
+                }],
+            },
+        )
+        .await
+        .expect("create MPT worker order");
+        let worker_attempt = create_payment_attempt(
+            &pool,
+            CreatePaymentAttempt {
+                order_reference: worker_order.order_reference.clone(),
+                provider: "mipoint".to_owned(),
+                idempotency_key: format!("mpt-worker-payment-{suffix}"),
+                request_context: format!("wallet:{}", identity.wallet_id),
+            },
+        )
+        .await
+        .expect("create worker payment attempt");
+        let worker_order_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM commerce_orders WHERE order_reference = $1",
+        )
+        .bind(&worker_order.order_reference)
+        .fetch_one(&pool)
+        .await
+        .expect("read worker order ID");
+        let worker_reservation = reserve_wallet_purchase(
+            &pool,
+            ReserveWalletPurchase {
+                wallet_id: identity.wallet_id,
+                integration_id: integration.integration_id,
+                amount: worker_attempt.amount,
+                description: format!("Commerce order {}", worker_order.order_reference),
+                idempotency_scope: format!("commerce-order:{worker_order_id}"),
+                idempotency_key: format!("payment:{}", worker_attempt.attempt_id),
+            },
+        )
+        .await
+        .expect("reserve worker MPT payment");
+        complete_wallet_purchase_reservation(
+            &pool,
+            integration.integration_id,
+            worker_reservation.reservation_id,
+        )
+        .await
+        .expect("commit worker MPT reservation");
+        let reconciled = reconcile_mpt_payment_attempts(&pool, 100)
+            .await
+            .expect("reconcile committed MPT payment");
+        assert!(reconciled >= 1);
+        let worker_order_status: String = sqlx::query_scalar(
+            "SELECT status FROM commerce_orders WHERE order_reference = $1",
+        )
+        .bind(&worker_order.order_reference)
+        .fetch_one(&pool)
+        .await
+        .expect("read reconciled worker order status");
+        assert_eq!(worker_order_status, "paid");
+        let worker_attempt_status: String = sqlx::query_scalar(
+            "SELECT status FROM commerce_payment_attempts WHERE id = $1",
+        )
+        .bind(worker_attempt.attempt_id)
+        .fetch_one(&pool)
+        .await
+        .expect("read reconciled worker attempt status");
+        assert_eq!(worker_attempt_status, "succeeded");
         pool.close().await;
     }
 
