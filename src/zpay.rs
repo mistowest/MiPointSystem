@@ -378,8 +378,8 @@ pub async fn reconcile_zpay_payment_attempts(
                     END
                 )
               ORDER BY COALESCE(provider_last_checked_at, created_at), created_at, id
-              FOR UPDATE SKIP LOCKED
               LIMIT $2
+              FOR UPDATE SKIP LOCKED
          )
          UPDATE commerce_payment_attempts AS attempt
             SET provider_last_checked_at = now()
