@@ -15,6 +15,7 @@ psql_cmd=(psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1)
 "${psql_cmd[@]}" -f "$root/migrations/0007_integration_platform_binding.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0008_wallet_purchase_reservations.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0009_catalog_foundation.sql"
+"${psql_cmd[@]}" -f "$root/migrations/0010_commerce_orders.sql"
 
 user_id="00000000-0000-4000-8000-000000000001"
 wallet_id="00000000-0000-4000-8000-000000000002"
@@ -35,6 +36,7 @@ integration_key_id="00000000-0000-4000-8000-000000000041"
 reservation_id="00000000-0000-4000-8000-000000000050"
 catalog_product_id="00000000-0000-4000-8000-000000000060"
 catalog_offer_id="00000000-0000-4000-8000-000000000061"
+commerce_order_id="00000000-0000-4000-8000-000000000070"
 
 "${psql_cmd[@]}" <<SQL
 INSERT INTO users (id) VALUES ('$user_id');
@@ -93,6 +95,22 @@ INSERT INTO catalog_offers
     (id, product_id, version, currency, amount, status)
 VALUES
     ('$catalog_offer_id', '$catalog_product_id', 1, 'BRL', 1290, 'published');
+INSERT INTO commerce_orders
+    (id, order_reference, integration_id, user_id, platform, external_user_id,
+     currency, total_amount, idempotency_scope, idempotency_key, request_hash)
+VALUES
+    ('$commerce_order_id', 'MPT-00000000000040008000000000000070',
+     '$integration_client_id', '$user_id', 'schema-test', 'schema-user-01',
+     'BRL', 2580, 'integration:schema-test', 'order-schema-test',
+     digest(convert_to('order-schema-test', 'UTF8'), 'sha256'));
+INSERT INTO commerce_order_lines
+    (order_id, line_number, product_id, offer_id, sku_snapshot,
+     product_name_snapshot, product_kind_snapshot, offer_version_snapshot,
+     currency, quantity, unit_amount, line_total)
+VALUES
+    ('$commerce_order_id', 1, '$catalog_product_id', '$catalog_offer_id',
+     'SCHEMA-CATALOG-01', 'Schema catalog item', 'digital', 1,
+     'BRL', 2, 1290, 2580);
 COMMIT;
 
 -- Fund a 100 MPT allocation and consume 40 MPT through a reward grant.
@@ -303,6 +321,22 @@ expect_failure "truncate purchase reservations" -c "
 TRUNCATE wallet_purchase_reservations;
 "
 
+expect_failure "rewrite immutable commerce order total" -c "
+UPDATE commerce_orders SET total_amount = 1 WHERE id = '$commerce_order_id';
+"
+
+expect_failure "rewrite immutable order line snapshot" -c "
+UPDATE commerce_order_lines SET unit_amount = 1 WHERE order_id = '$commerce_order_id';
+"
+
+expect_failure "delete immutable order line snapshot" -c "
+DELETE FROM commerce_order_lines WHERE order_id = '$commerce_order_id';
+"
+
+expect_failure "delete immutable commerce order" -c "
+DELETE FROM commerce_orders WHERE id = '$commerce_order_id';
+"
+
 expect_failure "rewrite immutable catalog offer price" -c "
 UPDATE catalog_offers SET amount = 1 WHERE id = '$catalog_offer_id';
 "
@@ -339,4 +373,4 @@ VALUES
 COMMIT;
 "
 
-echo "All PostgreSQL ledger, Rewards treasury, integration authentication, wallet reservation, and catalog schema tests passed."
+echo "All PostgreSQL ledger, Rewards treasury, integration authentication, wallet reservation, catalog, and commerce order schema tests passed."
