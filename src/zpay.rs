@@ -357,20 +357,35 @@ pub async fn reconcile_zpay_payment_attempts(
     batch_size: i64,
 ) -> Result<u64, ZPayReconciliationError> {
     let candidates: Vec<ZPayReconciliationCandidate> = sqlx::query_as(
-        "SELECT id AS attempt_id, provider_reference, amount
-           FROM commerce_payment_attempts
-          WHERE provider = $1
-            AND currency = 'BRL'
-            AND provider_reference IS NOT NULL
-            AND (
-                status IN ('pending', 'processing')
-                OR (
-                    status IN ('failed', 'cancelled')
-                    AND updated_at >= now() - interval '24 hours'
+        "WITH candidates AS (
+             SELECT id
+               FROM commerce_payment_attempts
+              WHERE provider = $1
+                AND currency = 'BRL'
+                AND provider_reference IS NOT NULL
+                AND (
+                    status IN ('pending', 'processing')
+                    OR (
+                        status IN ('failed', 'cancelled')
+                        AND updated_at >= now() - interval '24 hours'
+                    )
                 )
-            )
-          ORDER BY created_at, id
-          LIMIT $2",
+                AND (
+                    provider_last_checked_at IS NULL
+                    OR provider_last_checked_at <= now() - CASE
+                        WHEN status IN ('pending', 'processing') THEN interval '30 seconds'
+                        ELSE interval '5 minutes'
+                    END
+                )
+              ORDER BY COALESCE(provider_last_checked_at, created_at), created_at, id
+              FOR UPDATE SKIP LOCKED
+              LIMIT $2
+         )
+         UPDATE commerce_payment_attempts AS attempt
+            SET provider_last_checked_at = now()
+           FROM candidates
+          WHERE attempt.id = candidates.id
+         RETURNING attempt.id AS attempt_id, attempt.provider_reference, attempt.amount",
     )
     .bind(client.provider_key())
     .bind(batch_size.clamp(1, 500))
@@ -412,7 +427,7 @@ pub async fn reconcile_zpay_payment_attempts(
             payment.payment_id, status, candidate.amount
         )
         .into_bytes();
-        record_verified_payment_event(
+        let event = record_verified_payment_event(
             pool,
             RecordVerifiedPaymentEvent {
                 attempt_id: candidate.attempt_id,
@@ -425,7 +440,9 @@ pub async fn reconcile_zpay_payment_attempts(
             },
         )
         .await?;
-        reconciled += 1;
+        if !event.replayed {
+            reconciled += 1;
+        }
     }
 
     Ok(reconciled)
