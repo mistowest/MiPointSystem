@@ -134,6 +134,7 @@ impl ZPayClient {
                 return Err(ZPayError::InvalidWebhookUrl);
             }
         }
+        let webhook_url = if sandbox { webhook_url } else { None };
         if client_id.trim().is_empty() || client_secret.trim().is_empty() {
             return Err(ZPayError::MissingCredentials);
         }
