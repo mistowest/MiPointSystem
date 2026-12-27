@@ -126,7 +126,7 @@ mod tests {
              VALUES ($1, 'Archived item', 'service', 'archived')
              RETURNING id",
         )
-        .bind(archived_sku)
+        .bind(&archived_sku)
         .fetch_one(&pool)
         .await
         .expect("create archived product");
