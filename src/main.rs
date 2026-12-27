@@ -12,6 +12,7 @@ pub mod reservations;
 pub mod rewards;
 pub mod transactions;
 pub mod wallet;
+pub mod zpay;
 
 use std::{net::SocketAddr, time::Duration};
 
