@@ -1661,4 +1661,43 @@ mod tests {
         assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
         pool.close().await;
     }
+
+    #[tokio::test]
+    async fn pix_creation_requires_payments_write_scope_before_provider_access() {
+        let Ok(database_url) = std::env::var("TEST_DATABASE_URL") else {
+            return;
+        };
+        let pool = PgPool::connect(&database_url)
+            .await
+            .expect("connect database");
+        let integration = create_integration(
+            &pool,
+            CreateIntegration {
+                name: "Pix scope denied".to_owned(),
+                platform: "pix-scope-test".to_owned(),
+                scopes: vec![IntegrationScope::IdentityRead],
+                expires_at: None,
+            },
+        )
+        .await
+        .expect("create integration without payments scope");
+        let app = router(pool.clone());
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/orders/ORD-00000000000040008000000000000070/pix")
+                    .header(AUTHORIZATION, format!("Bearer {}", integration.token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"payer_name":"Test Customer","description":"Test Pix order","idempotency_key":"pix-scope-test"}"#,
+                    ))
+                    .expect("build Pix scope request"),
+            )
+            .await
+            .expect("execute Pix scope request");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        pool.close().await;
+    }
+
 }
