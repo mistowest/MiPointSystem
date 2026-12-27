@@ -4,7 +4,14 @@ use hmac::{Hmac, Mac};
 use reqwest::{Client, StatusCode, Url};
 use serde::Deserialize;
 use sha2::Sha256;
+use sqlx::{FromRow, PgPool};
 use thiserror::Error;
+use uuid::Uuid;
+
+use crate::payments::{
+    PaymentError, RecordVerifiedPaymentEvent, VerifiedPaymentEventKind,
+    record_verified_payment_event,
+};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -29,6 +36,21 @@ pub struct ZPayPayment {
     pub qr_code_base64: Option<String>,
     pub qr_code_url: Option<String>,
     pub amount_cents: Option<i64>,
+}
+
+#[derive(Debug, Error)]
+pub enum ZPayReconciliationError {
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+    #[error(transparent)]
+    Payment(#[from] PaymentError),
+}
+
+#[derive(FromRow)]
+struct ZPayReconciliationCandidate {
+    attempt_id: Uuid,
+    provider_reference: String,
+    amount: i64,
 }
 
 #[derive(Debug, Error)]
@@ -328,6 +350,87 @@ pub fn verify_webhook_signature(
     mac.verify_slice(&signature_bytes)
         .map_err(|_| WebhookVerificationError::SignatureMismatch)
 }
+
+pub async fn reconcile_zpay_payment_attempts(
+    pool: &PgPool,
+    client: &ZPayClient,
+    batch_size: i64,
+) -> Result<u64, ZPayReconciliationError> {
+    let candidates: Vec<ZPayReconciliationCandidate> = sqlx::query_as(
+        "SELECT id AS attempt_id, provider_reference, amount
+           FROM commerce_payment_attempts
+          WHERE provider = $1
+            AND currency = 'BRL'
+            AND provider_reference IS NOT NULL
+            AND (
+                status IN ('pending', 'processing')
+                OR (
+                    status IN ('failed', 'cancelled')
+                    AND updated_at >= now() - interval '24 hours'
+                )
+            )
+          ORDER BY created_at, id
+          LIMIT $2",
+    )
+    .bind(client.provider_key())
+    .bind(batch_size.clamp(1, 500))
+    .fetch_all(pool)
+    .await?;
+
+    let mut reconciled = 0_u64;
+    for candidate in candidates {
+        let payment = match client.get_payment(&candidate.provider_reference).await {
+            Ok(payment) => payment,
+            Err(error) => {
+                tracing::warn!(
+                    attempt_id = %candidate.attempt_id,
+                    error = %error,
+                    "Z.PAY payment status lookup failed"
+                );
+                continue;
+            }
+        };
+
+        if payment.payment_id != candidate.provider_reference
+            || payment.amount_cents != Some(candidate.amount)
+        {
+            tracing::warn!(
+                attempt_id = %candidate.attempt_id,
+                "Z.PAY payment status did not match the stored payment snapshot"
+            );
+            continue;
+        }
+
+        let (kind, status) = match payment.status.as_str() {
+            "paid" | "succeeded" => (VerifiedPaymentEventKind::Succeeded, "paid"),
+            "failed" => (VerifiedPaymentEventKind::Failed, "failed"),
+            "expired" | "cancelled" => (VerifiedPaymentEventKind::Cancelled, "expired"),
+            _ => continue,
+        };
+        let payload = format!(
+            "zpay-status-sync:{}:{}:BRL:{}",
+            payment.payment_id, status, candidate.amount
+        )
+        .into_bytes();
+        record_verified_payment_event(
+            pool,
+            RecordVerifiedPaymentEvent {
+                attempt_id: candidate.attempt_id,
+                provider: client.provider_key().to_owned(),
+                provider_event_id: format!("sync:{}:{status}", payment.payment_id),
+                kind,
+                currency: "BRL".to_owned(),
+                amount: candidate.amount,
+                payload,
+            },
+        )
+        .await?;
+        reconciled += 1;
+    }
+
+    Ok(reconciled)
+}
+
 #[cfg(test)]
 pub(crate) fn encode_hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
