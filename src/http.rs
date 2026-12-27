@@ -121,6 +121,7 @@ struct OrderPixResponse {
 #[derive(Deserialize)]
 struct ZPayWebhookEnvelope {
     event: String,
+    livemode: Option<bool>,
     data: ZPayWebhookData,
 }
 
@@ -132,7 +133,6 @@ struct ZPayWebhookData {
     amount: serde_json::Number,
     payment_method: Option<String>,
     idempotency_key: Option<String>,
-    livemode: Option<bool>,
 }
 
 #[derive(Deserialize)]
