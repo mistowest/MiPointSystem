@@ -374,4 +374,77 @@ mod tests {
             Err(WebhookVerificationError::InvalidSignature)
         );
     }
+
+    #[tokio::test]
+    async fn creates_pix_with_exact_amount_and_persisted_idempotency_key() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock provider");
+        let address = listener.local_addr().expect("read mock provider address");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept provider request");
+            let mut request = Vec::new();
+            let mut chunk = [0_u8; 1024];
+            let expected_length = loop {
+                let read = stream.read(&mut chunk).await.expect("read provider request");
+                assert!(read > 0);
+                request.extend_from_slice(&chunk[..read]);
+                if let Some(header_end) = request.windows(4).position(|window| window == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&request[..header_end]);
+                    let content_length = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().expect("content length"))
+                        })
+                        .expect("content-length header");
+                    if request.len() >= header_end + 4 + content_length {
+                        break content_length;
+                    }
+                }
+            };
+            let header_end = request
+                .windows(4)
+                .position(|window| window == b"\r\n\r\n")
+                .expect("request headers");
+            let headers = String::from_utf8_lossy(&request[..header_end]);
+            let body = String::from_utf8_lossy(&request[header_end + 4..header_end + 4 + expected_length]);
+            assert!(headers.starts_with("POST /api/v1/payments HTTP/1.1"));
+            assert!(headers.to_ascii_lowercase().contains("client-id: client-id"));
+            assert!(headers.to_ascii_lowercase().contains("client-secret: client-secret"));
+            assert!(body.contains(r#""amount":24.50"#));
+            assert!(body.contains(r#""idempotencyKey":"mpt-stable-attempt""#));
+
+            let response_body = r#"{"paymentId":"pay-123","status":"pending","copyPaste":"pix-copy-paste","qrCodeBase64":"YWJj","amount":24.5}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                response_body.len(),
+                response_body
+            );
+            stream
+                .write_all(response.as_bytes())
+                .await
+                .expect("write provider response");
+        });
+
+        let client = ZPayClient::new(
+            "client-id".to_owned(),
+            "client-secret".to_owned(),
+            format!("http://{address}/api/v1"),
+        )
+        .expect("build mock Z.PAY client");
+        let payment = client
+            .create_pix(2450, "Test Customer", "Test order", "mpt-stable-attempt")
+            .await
+            .expect("create Pix payment against mock provider");
+        assert_eq!(payment.payment_id, "pay-123");
+        assert_eq!(payment.amount_cents, Some(2450));
+        assert_eq!(payment.copy_paste.as_deref(), Some("pix-copy-paste"));
+        server.await.expect("mock provider task");
+    }
+
 }
