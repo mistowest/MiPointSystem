@@ -191,6 +191,7 @@ pub async fn claim_fulfillment_tasks(
 /// Loads immutable order-line snapshots only while the caller owns an active lease.
 pub async fn load_fulfillment_order(
     pool: &PgPool,
+    integration_id: Uuid,
     task_id: Uuid,
     worker_id: &str,
 ) -> Result<FulfillmentOrder, FulfillmentError> {
@@ -209,10 +210,12 @@ pub async fn load_fulfillment_order(
             AND task.status = 'processing'
             AND task.locked_by = $2
             AND task.locked_until > now()
+            AND order_row.integration_id = $3
             AND order_row.status = 'fulfillment_pending'",
     )
     .bind(task_id)
     .bind(worker_id)
+    .bind(integration_id)
     .fetch_optional(pool)
     .await?
     .ok_or(FulfillmentError::LeaseNotOwned)?;
@@ -252,6 +255,7 @@ pub async fn load_fulfillment_order(
 /// the same delivery reference are safe; a different reference is a conflict.
 pub async fn complete_fulfillment_task(
     pool: &PgPool,
+    integration_id: Uuid,
     task_id: Uuid,
     worker_id: &str,
     delivery_reference: &str,
@@ -271,10 +275,12 @@ pub async fn complete_fulfillment_task(
         "SELECT task.order_id, task.status, task.locked_by, task.delivery_reference,
                 COALESCE(task.locked_until > now(), false) AS lease_valid
            FROM commerce_fulfillment_tasks AS task
-          WHERE task.id = $1
-          FOR UPDATE",
+           JOIN commerce_orders AS order_row ON order_row.id = task.order_id
+          WHERE task.id = $1 AND order_row.integration_id = $2
+          FOR UPDATE OF task",
     )
     .bind(task_id)
+    .bind(integration_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(FulfillmentError::TaskNotFound)?;
@@ -345,6 +351,7 @@ pub async fn complete_fulfillment_task(
 /// Returns a failed delivery to the queue with a bounded delay.
 pub async fn retry_fulfillment_task(
     pool: &PgPool,
+    integration_id: Uuid,
     task_id: Uuid,
     worker_id: &str,
     delay_seconds: i64,
@@ -367,11 +374,17 @@ pub async fn retry_fulfillment_task(
           WHERE id = $1
             AND status = 'processing'
             AND locked_by = $2
-            AND locked_until > now()",
+            AND locked_until > now()
+            AND EXISTS (
+                SELECT 1 FROM commerce_orders
+                 WHERE id = commerce_fulfillment_tasks.order_id
+                   AND integration_id = $4
+            )",
     )
     .bind(task_id)
     .bind(worker_id)
     .bind(delay_seconds as i32)
+    .bind(integration_id)
     .execute(pool)
     .await?;
 
@@ -519,11 +532,11 @@ mod tests {
         .expect("expire worker lease");
 
         assert!(matches!(
-            load_fulfillment_order(&pool, claimed[0].task_id, "worker-a").await,
+            load_fulfillment_order(&pool, integration.integration_id, claimed[0].task_id, "worker-a").await,
             Err(FulfillmentError::LeaseNotOwned)
         ));
         assert!(matches!(
-            retry_fulfillment_task(&pool, claimed[0].task_id, "worker-a", 30).await,
+            retry_fulfillment_task(&pool, integration.integration_id, claimed[0].task_id, "worker-a", 30).await,
             Err(FulfillmentError::LeaseNotOwned)
         ));
 
@@ -540,7 +553,7 @@ mod tests {
         assert_eq!(reclaimed[0].task_id, claimed[0].task_id);
         assert_eq!(reclaimed[0].attempt_count, 2);
 
-        let payload = load_fulfillment_order(&pool, reclaimed[0].task_id, "worker-b")
+        let payload = load_fulfillment_order(&pool, integration.integration_id, reclaimed[0].task_id, "worker-b")
             .await
             .expect("load immutable fulfillment order");
         assert_eq!(payload.total_amount, 3980);
@@ -551,6 +564,7 @@ mod tests {
 
         let completed = complete_fulfillment_task(
             &pool,
+            integration.integration_id,
             reclaimed[0].task_id,
             "worker-b",
             "delivery-reference-001",
@@ -570,6 +584,7 @@ mod tests {
         assert!(matches!(
             complete_fulfillment_task(
                 &pool,
+                integration.integration_id,
                 reclaimed[0].task_id,
                 "worker-b",
                 "different-delivery-reference",
