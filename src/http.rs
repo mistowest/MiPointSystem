@@ -753,7 +753,11 @@ async fn apply_zpay_payment_status(
     if amount != expected_amount {
         return Err(PaymentError::AmountMismatch);
     }
-    let payload = serde_json::to_vec(payment).map_err(|_| PaymentError::InvalidRequest)?;
+    let payload = format!(
+        "authenticated-zpay-read:{}:{}:BRL:{}",
+        payment.payment_id, payment.status, amount
+    )
+    .into_bytes();
     record_verified_payment_event(
         pool,
         RecordVerifiedPaymentEvent {
