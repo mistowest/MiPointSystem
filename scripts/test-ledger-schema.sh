@@ -20,6 +20,7 @@ psql_cmd=(psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1)
 "${psql_cmd[@]}" -f "$root/migrations/0012_order_read_scope.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0013_zpay_reconciliation_tracking.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0014_commerce_fulfillment_outbox.sql"
+"${psql_cmd[@]}" -f "$root/migrations/0015_fulfillment_integration_scopes.sql"
 
 user_id="00000000-0000-4000-8000-000000000001"
 wallet_id="00000000-0000-4000-8000-000000000002"
@@ -55,7 +56,7 @@ VALUES (
     '$integration_key_id',
     '$integration_client_id',
     digest(convert_to('schema-test-token', 'UTF8'), 'sha256'),
-    ARRAY['identity:read', 'orders:read']::text[]
+    ARRAY['identity:read', 'orders:read', 'fulfillment:read', 'fulfillment:write']::text[]
 );
 INSERT INTO ledger_accounts (id, code, name, account_type, owner_wallet_id, bucket)
 VALUES
@@ -323,6 +324,15 @@ VALUES
 COMMIT;
 "
 
+
+expect_failure "reject unknown fulfillment integration scope" -c "
+INSERT INTO integration_api_keys (integration_id, secret_hash, scopes)
+VALUES (
+    '$integration_client_id',
+    digest(convert_to('invalid-fulfillment-scope', 'UTF8'), 'sha256'),
+    ARRAY['fulfillment:admin']::text[]
+);
+"
 
 expect_failure "mutate immutable integration API key scopes" -c "
 UPDATE integration_api_keys SET scopes = ARRAY['wallet:write']::text[]
