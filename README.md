@@ -22,8 +22,8 @@ MiPointSystem is the source of truth for identities, wallets, accounting, paymen
 - Wallet purchase reservations hold bucket-specific funds for two minutes by default; only committed reservations post to the ledger, while cancelled or expired holds release availability.
 - The read-only catalog API exposes active products and published, versioned BRL/MPT offers to integrations with `catalog:read`.
 - The scoped `POST /v1/orders` API creates pending-payment orders with immutable product/offer snapshots, one currency per order, checked integer totals, and idempotent replay; it does not confirm payment or reserve inventory.
-- BRL Pix checkout is available through the Z.PAY adapter for integrations with `payments:write`; each attempt snapshots the order total and persists a stable provider idempotency key before the remote request.
-- The public `POST /v1/webhooks/zpay` endpoint verifies timestamped HMAC-SHA256 signatures before accepting payment events. Duplicate events are idempotent, raw webhook payloads are not stored, and amount/currency must match the order snapshot before an order becomes paid.
+- BRL Pix checkout is available through the Z.PAY adapter for integrations with `payments:write`; each attempt snapshots the order total and persists a stable provider idempotency key before the remote request. The adapter enforces the provider's R$ 2–R$ 2,000 Pix range and supports production and isolated sandbox credentials.
+- The public `POST /v1/webhooks/zpay` endpoint verifies timestamped HMAC-SHA256 signatures before accepting payment events. Sandbox events use a separate secret, `X-ZPay-Sandbox: 1`, `sandbox.` event names, and `livemode: false`. Duplicate events are idempotent, raw webhook payloads are not stored, and amount/currency must match the order snapshot before an order becomes paid.
 - Uncertain provider request outcomes are retried with the same persisted idempotency key. Late or conflicting success events are held for manual review instead of silently reopening a closed order.
 - PostgreSQL integration harness for core ledger invariants.
 - Non-root Docker runtime with an HTTP readiness healthcheck.
@@ -73,7 +73,7 @@ The service applies pending SQLx migrations on startup.
 - `GET http://localhost:3000/v1/integration` (Bearer token required)
 - `GET http://localhost:3000/v1/catalog` (`catalog:read` scope required; returns active products and published offers)
 - `POST http://localhost:3000/v1/orders` (`orders:create` scope required; requires `external_user_id`, `idempotency_key`, and a `lines` array containing `sku`, `offer_version`, and `quantity`; creates a pending-payment order only)
-- `POST http://localhost:3000/v1/orders/{order_reference}/pix` (`payments:write` scope required; requires `payer_name`, `description`, and `idempotency_key`; creates or retrieves the same Z.PAY Pix charge on retries)
+- `POST http://localhost:3000/v1/orders/{order_reference}/pix` (`payments:write` scope required; requires `payer_name` and `idempotency_key`; `description` is optional; creates or retrieves the same Z.PAY Pix charge on retries)
 - `POST http://localhost:3000/v1/webhooks/zpay` (public provider callback; requires valid Z.PAY timestamp, event, algorithm, and HMAC signature headers)
 - `GET http://localhost:3000/v1/wallet?external_user_id=<platform-user-id>` (`wallet:read` scope required)
 - `GET http://localhost:3000/v1/wallet/history?external_user_id=<platform-user-id>&limit=20` (`wallet:read` scope required)
@@ -84,7 +84,7 @@ The service applies pending SQLx migrations on startup.
 
 ## Run with Docker Compose
 
-Set `POSTGRES_PASSWORD` and, when enabling Pix, `ZPAY_CLIENT_ID`, `ZPAY_CLIENT_SECRET`, and `ZPAY_WEBHOOK_SECRET`. Then run:
+Set `POSTGRES_PASSWORD` and, when enabling production Pix, `ZPAY_CLIENT_ID`, `ZPAY_CLIENT_SECRET`, and `ZPAY_WEBHOOK_SECRET`. For sandbox, set `ZPAY_BASE_URL=https://zpaysolution.com/api/v1/sandbox`, `ZPAY_WEBHOOK_URL`, and the separate `ZPAY_SANDBOX_WEBHOOK_SECRET` from the provider's sandbox webhook-secret endpoint. Then run:
 
 ```bash
 docker compose up --build
@@ -111,4 +111,4 @@ docker compose up --build
 
 ## Security
 
-Do not commit secrets. Do not expose PostgreSQL publicly. Payment credentials and integration tokens must be stored as deployment secrets. Set `ZPAY_BASE_URL` only to the official HTTPS API or an approved sandbox endpoint. Configure the webhook URL as `https://<your-domain>/v1/webhooks/zpay`; production payment activation still requires provider, platform, legal and accounting review.
+Do not commit secrets. Do not expose PostgreSQL publicly. Payment credentials and integration tokens must be stored as deployment secrets. Set `ZPAY_BASE_URL` only to the official HTTPS API or an approved sandbox endpoint. Configure the production webhook URL as `https://<your-domain>/v1/webhooks/zpay` in the Z.PAY dashboard. Sandbox sends only to `ZPAY_WEBHOOK_URL` and uses its own webhook secret. Production payment activation still requires provider, platform, legal and accounting review.
