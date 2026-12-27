@@ -1,8 +1,8 @@
 use axum::{
     Json, Router,
-    body::Body,
-    extract::{Extension, Path, Query, State},
-    http::{Request, StatusCode, header::AUTHORIZATION},
+    body::{Body, Bytes},
+    extract::{DefaultBodyLimit, Extension, Path, Query, State},
+    http::{HeaderMap, Request, StatusCode, header::AUTHORIZATION},
     middleware::{self, Next},
     response::Response,
     routing::{get, post},
@@ -19,6 +19,12 @@ use crate::integrations::{
     AuthenticatedIntegration, IntegrationAuthError, IntegrationScope, authenticate_integration,
 };
 use crate::orders::{CreateOrder, CreateOrderLine, OrderError, create_order};
+use crate::payments::{
+    CreatePaymentAttempt, PaymentError, RecordVerifiedPaymentEvent, VerifiedPaymentEventKind,
+    attach_provider_reference, create_payment_attempt, find_payment_attempt_for_provider_event,
+    record_verified_payment_event,
+};
+use crate::zpay::{ZPayClient, ZPayError, parse_brl_amount_cents, verify_webhook_signature};
 use crate::reservations::{
     PurchaseReservationError, ReserveWalletPurchase, complete_wallet_purchase_reservation,
     release_wallet_purchase_reservation, reserve_wallet_purchase,
@@ -29,6 +35,8 @@ use crate::wallet::{WalletQueryError, get_wallet_balance_by_identity, get_wallet
 #[derive(Clone)]
 struct AppState {
     db: PgPool,
+    zpay: Option<ZPayClient>,
+    zpay_webhook_secret: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -88,6 +96,41 @@ struct OrderResponse {
     total_amount: String,
     status: String,
     replayed: bool,
+}
+
+#[derive(Deserialize)]
+struct OrderPixRequest {
+    payer_name: String,
+    description: String,
+    idempotency_key: String,
+}
+
+#[derive(Serialize)]
+struct OrderPixResponse {
+    order_reference: String,
+    payment_id: String,
+    status: String,
+    amount: String,
+    currency: String,
+    copy_paste: Option<String>,
+    qr_code_base64: Option<String>,
+    replayed: bool,
+}
+
+#[derive(Deserialize)]
+struct ZPayWebhookEnvelope {
+    event: String,
+    data: ZPayWebhookData,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ZPayWebhookData {
+    id: String,
+    status: String,
+    amount: serde_json::Number,
+    payment_method: Option<String>,
+    idempotency_key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -165,11 +208,29 @@ struct WalletHistoryResponse {
 }
 
 pub fn router(pool: PgPool) -> Router {
-    let state = AppState { db: pool.clone() };
+    let zpay = match ZPayClient::from_env() {
+        Ok(client) => client,
+        Err(error) => {
+            tracing::error!(%error, "Z.PAY configuration is invalid");
+            None
+        }
+    };
+    let zpay_webhook_secret = std::env::var("ZPAY_WEBHOOK_SECRET")
+        .ok()
+        .filter(|secret| !secret.trim().is_empty());
+    let state = AppState {
+        db: pool.clone(),
+        zpay,
+        zpay_webhook_secret,
+    };
+    let public_api = Router::new()
+        .route("/webhooks/zpay", post(zpay_webhook))
+        .layer(DefaultBodyLimit::max(1_048_576));
     let protected_api = Router::new()
         .route("/integration", get(current_integration))
         .route("/catalog", get(published_catalog))
         .route("/orders", post(create_commerce_order))
+        .route("/orders/{order_reference}/pix", post(create_order_pix))
         .route("/wallet", get(current_wallet))
         .route("/wallet/history", get(wallet_history))
         .route("/wallet/purchases", post(create_wallet_purchase))
@@ -190,7 +251,7 @@ pub fn router(pool: PgPool) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/ready", get(readiness))
-        .nest("/v1", protected_api)
+        .nest("/v1", protected_api.merge(public_api))
         .with_state(state)
         .layer(
             TraceLayer::new_for_http().make_span_with(|request: &Request<Body>| {
