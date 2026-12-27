@@ -631,6 +631,7 @@ mod tests {
             order_reference: "ORD-00000000000040008000000000000070".to_owned(),
             provider: "zpay".to_owned(),
             idempotency_key: "attempt-001".to_owned(),
+            request_context: String::new(),
         };
         assert!(validate_attempt_request(&request).is_ok());
 
