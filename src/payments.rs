@@ -111,13 +111,14 @@ struct AttemptStateRow {
 #[derive(FromRow)]
 struct ExistingEventRow {
     attempt_id: Uuid,
+    event_type: String,
     payload_hash: Vec<u8>,
     disposition: String,
 }
 
 /// Creates an attempt using the immutable currency and amount of its order.
 ///
-/// Only one pending/processing attempt may exist for an order. Replays with
+/// Only one pending, processing, or manual-review attempt may exist per order. Replays with
 /// the same idempotency key return the original attempt; conflicting payloads
 /// are rejected.
 pub async fn create_payment_attempt(
@@ -257,7 +258,7 @@ pub async fn record_verified_payment_event(
             .await?;
 
     let existing = sqlx::query_as::<_, ExistingEventRow>(
-        "SELECT attempt_id, payload_hash, disposition
+        "SELECT attempt_id, event_type, payload_hash, disposition
            FROM commerce_payment_events
           WHERE provider = $1 AND provider_event_id = $2",
     )
@@ -267,7 +268,10 @@ pub async fn record_verified_payment_event(
     .await?;
 
     if let Some(existing) = existing {
-        if existing.payload_hash != payload_hash || existing.attempt_id != request.attempt_id {
+        if existing.payload_hash != payload_hash
+            || existing.attempt_id != request.attempt_id
+            || existing.event_type != request.kind.as_str()
+        {
             return Err(PaymentError::EventConflict);
         }
         let status: String =
