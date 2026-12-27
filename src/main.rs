@@ -6,6 +6,7 @@ mod http;
 pub mod identity;
 pub mod integrations;
 pub mod orders;
+pub mod payments;
 pub mod reconciliation;
 pub mod reservations;
 pub mod rewards;
