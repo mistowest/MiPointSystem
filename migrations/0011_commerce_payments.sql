@@ -39,7 +39,7 @@ CREATE INDEX idx_commerce_payment_attempts_order
     ON commerce_payment_attempts(order_id, created_at DESC, id DESC);
 CREATE UNIQUE INDEX idx_commerce_payment_attempts_one_active_per_order
     ON commerce_payment_attempts(order_id)
-    WHERE status IN ('pending', 'processing');
+    WHERE status IN ('pending', 'processing', 'manual_review');
 
 CREATE TABLE commerce_payment_events (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -89,7 +89,7 @@ BEGIN
            OR (OLD.status = 'processing' AND NEW.status IN ('succeeded', 'failed', 'cancelled', 'manual_review'))
            OR (OLD.status IN ('failed', 'cancelled') AND NEW.status = 'manual_review')
            OR (OLD.status = 'manual_review' AND NEW.status IN ('succeeded', 'failed', 'cancelled'))
-           OR (OLD.status = 'succeeded' AND NEW.status = 'refund_pending')
+           OR (OLD.status = 'succeeded' AND NEW.status IN ('refund_pending', 'manual_review'))
            OR (OLD.status = 'refund_pending' AND NEW.status = 'refunded')
        ) THEN
         RAISE EXCEPTION 'invalid commerce payment attempt status transition'
