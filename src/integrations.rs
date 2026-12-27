@@ -16,6 +16,8 @@ pub enum IntegrationScope {
     CatalogRead,
     OrdersCreate,
     OrdersRead,
+    FulfillmentRead,
+    FulfillmentWrite,
 }
 
 impl IntegrationScope {
@@ -31,6 +33,8 @@ impl IntegrationScope {
             Self::CatalogRead => "catalog:read",
             Self::OrdersCreate => "orders:create",
             Self::OrdersRead => "orders:read",
+            Self::FulfillmentRead => "fulfillment:read",
+            Self::FulfillmentWrite => "fulfillment:write",
         }
     }
 }
@@ -345,6 +349,8 @@ fn parse_scope(value: &str) -> Result<IntegrationScope, IntegrationAuthError> {
         "catalog:read" => Ok(IntegrationScope::CatalogRead),
         "orders:create" => Ok(IntegrationScope::OrdersCreate),
         "orders:read" => Ok(IntegrationScope::OrdersRead),
+        "fulfillment:read" => Ok(IntegrationScope::FulfillmentRead),
+        "fulfillment:write" => Ok(IntegrationScope::FulfillmentWrite),
         _ => Err(IntegrationAuthError::InvalidScopes),
     }
 }
