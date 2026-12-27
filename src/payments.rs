@@ -125,7 +125,7 @@ struct ExistingEventRow {
 /// Only one pending, processing, or manual-review attempt may exist per order. Replays with
 /// the same idempotency key return the original attempt; conflicting payloads
 /// are rejected.
-pub async fn create_payment_attempt(
+pub(crate) async fn create_payment_attempt(
     pool: &PgPool,
     request: CreatePaymentAttempt,
 ) -> Result<PaymentAttemptReceipt, PaymentError> {
@@ -237,7 +237,7 @@ pub async fn create_payment_attempt(
 /// Attach the remote provider reference exactly once after a provider adapter
 /// has successfully created the remote payment. Replays with the same reference
 /// are safe; replacing a reference is rejected.
-pub async fn attach_provider_reference(
+pub(crate) async fn attach_provider_reference(
     pool: &PgPool,
     attempt_id: Uuid,
     provider: &str,
@@ -299,7 +299,7 @@ pub async fn attach_provider_reference(
 /// Provider event IDs are globally deduplicated per provider. A late success
 /// after failure/cancellation is retained as manual_review and never silently
 /// changes a cancelled or otherwise closed order to paid.
-pub async fn record_verified_payment_event(
+pub(crate) async fn record_verified_payment_event(
     pool: &PgPool,
     request: RecordVerifiedPaymentEvent,
 ) -> Result<PaymentEventReceipt, PaymentError> {
