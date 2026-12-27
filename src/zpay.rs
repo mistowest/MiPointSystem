@@ -16,6 +16,9 @@ pub struct ZPayClient {
     base_url: String,
     client_id: reqwest::header::HeaderValue,
     client_secret: reqwest::header::HeaderValue,
+    webhook_url: Option<String>,
+    sandbox: bool,
+    provider_key: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -33,6 +36,10 @@ pub enum ZPayError {
     MissingCredentials,
     #[error("Z.PAY base URL must use HTTPS")]
     InvalidBaseUrl,
+    #[error("Z.PAY sandbox requires a webhook URL")]
+    MissingWebhookUrl,
+    #[error("Z.PAY webhook URL must be HTTPS")]
+    InvalidWebhookUrl,
     #[error("Z.PAY credentials contain invalid HTTP header values")]
     InvalidCredentials,
     #[error("Pix payment request is invalid")]
@@ -84,7 +91,10 @@ impl ZPayClient {
             (Some(client_id), Some(client_secret)) => {
                 let base_url = env::var("ZPAY_BASE_URL")
                     .unwrap_or_else(|_| "https://zpaysolution.com/api/v1".to_owned());
-                Self::new(client_id, client_secret, base_url).map(Some)
+                let webhook_url = env::var("ZPAY_WEBHOOK_URL")
+                    .ok()
+                    .filter(|value| !value.trim().is_empty());
+                Self::new(client_id, client_secret, base_url, webhook_url).map(Some)
             }
             _ => Err(ZPayError::MissingCredentials),
         }
@@ -94,6 +104,7 @@ impl ZPayClient {
         client_id: String,
         client_secret: String,
         base_url: String,
+        webhook_url: Option<String>,
     ) -> Result<Self, ZPayError> {
         let parsed = Url::parse(&base_url).map_err(|_| ZPayError::InvalidBaseUrl)?;
         let local_http = parsed.scheme() == "http"
@@ -106,6 +117,22 @@ impl ZPayClient {
             || parsed.fragment().is_some()
         {
             return Err(ZPayError::InvalidBaseUrl);
+        }
+        let sandbox = parsed.path().trim_end_matches('/').ends_with("/sandbox");
+        if sandbox && webhook_url.as_deref().is_none_or(str::is_empty) {
+            return Err(ZPayError::MissingWebhookUrl);
+        }
+        if let Some(webhook_url) = webhook_url.as_deref() {
+            let webhook = Url::parse(webhook_url).map_err(|_| ZPayError::InvalidWebhookUrl)?;
+            if webhook.scheme() != "https"
+                || webhook.host_str().is_none()
+                || !webhook.username().is_empty()
+                || webhook.password().is_some()
+                || webhook.query().is_some()
+                || webhook.fragment().is_some()
+            {
+                return Err(ZPayError::InvalidWebhookUrl);
+            }
         }
         if client_id.trim().is_empty() || client_secret.trim().is_empty() {
             return Err(ZPayError::MissingCredentials);
@@ -123,6 +150,9 @@ impl ZPayClient {
             base_url: base_url.trim_end_matches('/').to_owned(),
             client_id,
             client_secret,
+            webhook_url,
+            sandbox,
+            provider_key: if sandbox { "zpay_sandbox" } else { "zpay" }.to_owned(),
         })
     }
 
@@ -136,7 +166,7 @@ impl ZPayClient {
         description: &str,
         provider_idempotency_key: &str,
     ) -> Result<ZPayPayment, ZPayError> {
-        if amount_cents < 200
+        if !(200..=200_000).contains(&amount_cents)
             || payer_name.trim().is_empty()
             || payer_name.len() > 120
             || description.trim().is_empty()
@@ -153,9 +183,17 @@ impl ZPayClient {
             serde_json::to_string(description).map_err(|_| ZPayError::InvalidRequest)?;
         let idempotency_key = serde_json::to_string(provider_idempotency_key)
             .map_err(|_| ZPayError::InvalidRequest)?;
-        let body = format!(
-            "{{\"amount\":{amount},\"payerName\":{payer_name},\"description\":{description},\"idempotencyKey\":{idempotency_key}}}"
-        );
+        let body = if let Some(webhook_url) = self.webhook_url.as_deref() {
+            let webhook_url =
+                serde_json::to_string(webhook_url).map_err(|_| ZPayError::InvalidRequest)?;
+            format!(
+                "{{\"amount\":{amount},\"payerName\":{payer_name},\"description\":{description},\"idempotencyKey\":{idempotency_key},\"webhookUrl\":{webhook_url}}}"
+            )
+        } else {
+            format!(
+                "{{\"amount\":{amount},\"payerName\":{payer_name},\"description\":{description},\"idempotencyKey\":{idempotency_key}}}"
+            )
+        };
 
         let response = self
             .client
@@ -192,6 +230,14 @@ impl ZPayClient {
             .send()
             .await?;
         self.parse_payment_response(response).await
+    }
+
+    pub fn provider_key(&self) -> &str {
+        &self.provider_key
+    }
+
+    pub fn is_sandbox(&self) -> bool {
+        self.sandbox
     }
 
     fn auth_headers(&self) -> reqwest::header::HeaderMap {
