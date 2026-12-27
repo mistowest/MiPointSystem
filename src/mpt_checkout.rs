@@ -220,10 +220,7 @@ pub async fn pay_order_with_mpt(
     let event = record_terminal_event(
         pool,
         &attempt,
-        format!(
-            "wallet-reservation:{}:committed",
-            completed.reservation_id
-        ),
+        format!("wallet-reservation:{}:committed", completed.reservation_id),
         VerifiedPaymentEventKind::Succeeded,
         format!(
             "mpt-reservation:{}:{}:committed",
@@ -232,11 +229,7 @@ pub async fn pay_order_with_mpt(
     )
     .await?;
 
-    Ok(receipt_from_reservation(
-        &attempt,
-        &completed,
-        event,
-    ))
+    Ok(receipt_from_reservation(&attempt, &completed, event))
 }
 
 pub async fn reconcile_mpt_payment_attempts(
@@ -319,21 +312,17 @@ pub async fn reconcile_mpt_payment_attempts(
     Ok(reconciled)
 }
 
-
 async fn release_and_fail_reservation(
     pool: &PgPool,
     integration_id: Uuid,
     attempt: &PaymentAttemptReceipt,
     reservation: &PurchaseReservationReceipt,
 ) -> Result<(), MptCheckoutError> {
-    match release_wallet_purchase_reservation(
-        pool,
-        integration_id,
-        reservation.reservation_id,
-    )
-    .await
+    match release_wallet_purchase_reservation(pool, integration_id, reservation.reservation_id)
+        .await
     {
-        Ok(_) | Err(PurchaseReservationError::ReservationNotPending)
+        Ok(_)
+        | Err(PurchaseReservationError::ReservationNotPending)
         | Err(PurchaseReservationError::ReservationExpired) => {}
         Err(error) => return Err(MptCheckoutError::Reservation(error)),
     }
