@@ -583,6 +583,4 @@ mod tests {
             Some("https://pay.example.test/qr")
         );
         server.await.expect("mock provider task");
-    }
-
-}
+    }}
