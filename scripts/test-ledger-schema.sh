@@ -14,6 +14,7 @@ psql_cmd=(psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1)
 "${psql_cmd[@]}" -f "$root/migrations/0006_integration_authentication.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0007_integration_platform_binding.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0008_wallet_purchase_reservations.sql"
+"${psql_cmd[@]}" -f "$root/migrations/0009_catalog_foundation.sql"
 
 user_id="00000000-0000-4000-8000-000000000001"
 wallet_id="00000000-0000-4000-8000-000000000002"
@@ -32,6 +33,8 @@ promotional_account_id="00000000-0000-4000-8000-000000000032"
 integration_client_id="00000000-0000-4000-8000-000000000040"
 integration_key_id="00000000-0000-4000-8000-000000000041"
 reservation_id="00000000-0000-4000-8000-000000000050"
+catalog_product_id="00000000-0000-4000-8000-000000000060"
+catalog_offer_id="00000000-0000-4000-8000-000000000061"
 
 "${psql_cmd[@]}" <<SQL
 INSERT INTO users (id) VALUES ('$user_id');
@@ -81,6 +84,15 @@ VALUES
 INSERT INTO wallet_purchase_reservation_buckets
     (reservation_id, wallet_id, bucket, account_id, amount)
 VALUES ('$reservation_id', '$wallet_id', 'purchased', '$account_id', 5);
+INSERT INTO catalog_products
+    (id, sku, name, description, product_kind, status)
+VALUES
+    ('$catalog_product_id', 'SCHEMA-CATALOG-01', 'Schema catalog item',
+     'Catalog schema fixture', 'digital', 'active');
+INSERT INTO catalog_offers
+    (id, product_id, version, currency, amount, status)
+VALUES
+    ('$catalog_offer_id', '$catalog_product_id', 1, 'BRL', 1290, 'published');
 COMMIT;
 
 -- Fund a 100 MPT allocation and consume 40 MPT through a reward grant.
@@ -291,6 +303,19 @@ expect_failure "truncate purchase reservations" -c "
 TRUNCATE wallet_purchase_reservations;
 "
 
+expect_failure "rewrite immutable catalog offer price" -c "
+UPDATE catalog_offers SET amount = 1 WHERE id = '$catalog_offer_id';
+"
+
+expect_failure "delete immutable catalog product" -c "
+DELETE FROM catalog_products WHERE id = '$catalog_product_id';
+"
+
+expect_failure "publish a second offer in the same currency" -c "
+INSERT INTO catalog_offers (product_id, version, currency, amount, status)
+VALUES ('$catalog_product_id', 2, 'BRL', 1590, 'published');
+"
+
 expect_failure "change immutable integration platform binding" -c "
 UPDATE integration_clients SET platform = 'other-platform'
 WHERE id = '$integration_client_id';
@@ -314,4 +339,4 @@ VALUES
 COMMIT;
 "
 
-echo "All PostgreSQL ledger, Rewards treasury, integration authentication, and wallet reservation schema tests passed."
+echo "All PostgreSQL ledger, Rewards treasury, integration authentication, wallet reservation, and catalog schema tests passed."

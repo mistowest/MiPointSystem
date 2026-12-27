@@ -31,7 +31,7 @@ A product may have versioned price offers. An offer identifies exactly one curre
 - One offer cannot mix BRL and MPT.
 - Historical order lines retain the exact offer, currency, amount, product name/SKU, and relevant fulfillment configuration captured at checkout. Editing or archiving a product must never rewrite existing orders.
 
-Catalog write endpoints must remain unavailable until an administrative authorization mechanism exists. Public reads may expose only active products and published offers.
+Catalog write endpoints must remain unavailable until an administrative authorization mechanism exists. The initial read API requires the `catalog:read` integration scope and exposes only active products with published offers.
 
 ## 3. Orders and order snapshots
 
@@ -111,7 +111,7 @@ No automated refund or entitlement-revocation endpoint should be enabled until t
 
 ## 8. Implementation sequence
 
-1. Add catalog product and versioned offer schema, constraints, and read-only active catalog API.
+1. [x] Add catalog product and versioned offer schema, constraints, and scoped read-only active catalog API.
 2. Add order creation with immutable snapshots and idempotency, without claiming payment success.
 3. Add provider-neutral payment attempts and verified event inbox.
 4. Integrate MPT checkout using the existing reservation lifecycle and BRL checkout through a separately reviewed provider adapter.
