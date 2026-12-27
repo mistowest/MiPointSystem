@@ -645,6 +645,7 @@ mod tests {
         assert_eq!(first.amount, 2450);
         assert_eq!(first.currency, "BRL");
         assert_eq!(first.status, "pending");
+        assert!(first.provider_idempotency_key.starts_with("mpt-"));
         assert!(!first.replayed);
         assert!(matches!(
             create_payment_attempt(
