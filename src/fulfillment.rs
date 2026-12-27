@@ -87,6 +87,7 @@ struct CompletionRow {
     status: String,
     locked_by: Option<String>,
     delivery_reference: Option<String>,
+    lease_valid: bool,
 }
 
 #[derive(FromRow)]
@@ -121,7 +122,8 @@ pub async fn claim_fulfillment_tasks(
              SELECT task.id
                FROM commerce_fulfillment_tasks AS task
                JOIN commerce_orders AS order_row ON order_row.id = task.order_id
-              WHERE order_row.status IN ('paid', 'fulfillment_pending')
+              WHERE order_row.integration_id = $4
+                AND order_row.status IN ('paid', 'fulfillment_pending')
                 AND (
                     (task.status = 'pending' AND task.available_at <= now())
                     OR (task.status = 'processing' AND task.locked_until <= now())
@@ -143,6 +145,7 @@ pub async fn claim_fulfillment_tasks(
     .bind(batch_size)
     .bind(worker_id)
     .bind(lease_seconds as i32)
+    .bind(integration_id)
     .fetch_all(&mut *tx)
     .await?;
 
@@ -264,7 +267,8 @@ pub async fn complete_fulfillment_task(
 
     let mut tx = pool.begin().await?;
     let task = sqlx::query_as::<_, CompletionRow>(
-        "SELECT task.order_id, task.status, task.locked_by, task.delivery_reference
+        "SELECT task.order_id, task.status, task.locked_by, task.delivery_reference,
+                (task.locked_until > now()) AS lease_valid
            FROM commerce_fulfillment_tasks AS task
           WHERE task.id = $1
           FOR UPDATE",
@@ -294,7 +298,10 @@ pub async fn complete_fulfillment_task(
         });
     }
 
-    if task.status != "processing" || task.locked_by.as_deref() != Some(worker_id) {
+    if task.status != "processing"
+        || task.locked_by.as_deref() != Some(worker_id)
+        || !task.lease_valid
+    {
         return Err(FulfillmentError::LeaseNotOwned);
     }
 
@@ -358,7 +365,8 @@ pub async fn retry_fulfillment_task(
                 updated_at = now()
           WHERE id = $1
             AND status = 'processing'
-            AND locked_by = $2",
+            AND locked_by = $2
+            AND locked_until > now()",
     )
     .bind(task_id)
     .bind(worker_id)
@@ -492,7 +500,7 @@ mod tests {
         .expect("count fulfillment tasks");
         assert_eq!(queued, 1);
 
-        let claimed = claim_fulfillment_tasks(&pool, "worker-a", 10, 60)
+        let claimed = claim_fulfillment_tasks(&pool, integration.integration_id, "worker-a", 10, 60)
             .await
             .expect("claim fulfillment task");
         assert_eq!(claimed.len(), 1);
