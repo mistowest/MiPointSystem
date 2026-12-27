@@ -2823,6 +2823,24 @@ mod tests {
                 .expect("read reconciled successful attempt");
         assert_eq!(first_attempt_status, "succeeded");
 
+        let repeated_success = record_verified_payment_event(
+            &pool,
+            RecordVerifiedPaymentEvent {
+                attempt_id: orders[0].1,
+                provider: "zpay_sandbox".to_owned(),
+                provider_event_id: format!("mock-repeated-success-{suffix}"),
+                kind: VerifiedPaymentEventKind::Succeeded,
+                currency: "BRL".to_owned(),
+                amount: 2450,
+                payload: b"mock-repeated-success".to_vec(),
+            },
+        )
+        .await
+        .expect("record a distinct repeated success notification");
+        assert_eq!(repeated_success.status, "succeeded");
+        assert_eq!(repeated_success.disposition, "duplicate_state");
+        assert!(!repeated_success.replayed);
+
         let late_order_status: String =
             sqlx::query_scalar("SELECT status FROM commerce_orders WHERE order_reference = $1")
                 .bind(&orders[1].0)
