@@ -762,6 +762,17 @@ mod tests {
             .await,
             Err(PaymentError::OrderNotPayable)
         ));
+        let early_webhook_lookup = find_payment_attempt_for_provider_event(
+            &pool,
+            "zpay",
+            Some("zpay-ref-not-attached-yet"),
+            Some(first.provider_idempotency_key.as_str()),
+        )
+        .await
+        .expect("resolve early webhook by provider idempotency key")
+        .expect("find early webhook payment attempt");
+        assert_eq!(early_webhook_lookup.attempt_id, first.attempt_id);
+        assert!(early_webhook_lookup.provider_reference.is_none());
         attach_provider_reference(
             &pool,
             first.attempt_id,
