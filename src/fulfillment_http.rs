@@ -262,10 +262,7 @@ mod tests {
                     .method(Method::POST)
                     .uri("/v1/fulfillment/tasks")
                     .header(CONTENT_TYPE, "application/json")
-                    .header(
-                        AUTHORIZATION,
-                        format!("Bearer {}", write_denied.token),
-                    )
+                    .header(AUTHORIZATION, format!("Bearer {}", write_denied.token))
                     .body(Body::from(
                         r#"{"worker_id":"scope-test-worker","batch_size":1,"lease_seconds":60}"#,
                     ))
