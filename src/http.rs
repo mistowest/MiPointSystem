@@ -2142,6 +2142,4 @@ mod tests {
         assert!(order_json.contains(r#""provider":"zpay_sandbox""#));
         assert!(order_json.contains(r#""status":"succeeded""#));
         pool.close().await;
-    }
-
-}
+    }}
