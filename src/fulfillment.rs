@@ -519,6 +519,12 @@ mod tests {
         .expect("count fulfillment tasks");
         assert_eq!(queued, 1);
 
+        let unrelated_claims =
+            claim_fulfillment_tasks(&pool, Uuid::new_v4(), "unrelated-worker", 10, 60)
+                .await
+                .expect("claim with unrelated integration");
+        assert!(unrelated_claims.is_empty());
+
         let claimed =
             claim_fulfillment_tasks(&pool, integration.integration_id, "worker-a", 10, 60)
                 .await
@@ -526,6 +532,16 @@ mod tests {
         assert_eq!(claimed.len(), 1);
         assert_eq!(claimed[0].order_reference, order.order_reference);
         assert_eq!(claimed[0].attempt_count, 1);
+        assert!(matches!(
+            load_fulfillment_order(
+                &pool,
+                Uuid::new_v4(),
+                claimed[0].task_id,
+                "worker-a"
+            )
+            .await,
+            Err(FulfillmentError::LeaseNotOwned)
+        ));
 
         sqlx::query(
             "UPDATE commerce_fulfillment_tasks
@@ -581,11 +597,39 @@ mod tests {
         assert_eq!(payload.lines[0].product_name, "Fulfillment fixture");
         assert_eq!(payload.lines[0].quantity, 2);
 
+        sqlx::query(
+            "UPDATE commerce_fulfillment_tasks
+                SET locked_until = now() - interval '1 second'
+              WHERE id = $1",
+        )
+        .bind(reclaimed[0].task_id)
+        .execute(&pool)
+        .await
+        .expect("expire completion lease");
+        assert!(matches!(
+            complete_fulfillment_task(
+                &pool,
+                integration.integration_id,
+                reclaimed[0].task_id,
+                "worker-b",
+                "delivery-reference-001",
+            )
+            .await,
+            Err(FulfillmentError::LeaseNotOwned)
+        ));
+
+        let final_claim =
+            claim_fulfillment_tasks(&pool, integration.integration_id, "worker-c", 10, 60)
+                .await
+                .expect("reclaim task for completion");
+        assert_eq!(final_claim.len(), 1);
+        assert_eq!(final_claim[0].attempt_count, 3);
+
         let completed = complete_fulfillment_task(
             &pool,
             integration.integration_id,
-            reclaimed[0].task_id,
-            "worker-b",
+            final_claim[0].task_id,
+            "worker-c",
             "delivery-reference-001",
         )
         .await
@@ -594,8 +638,8 @@ mod tests {
         let replay = complete_fulfillment_task(
             &pool,
             integration.integration_id,
-            reclaimed[0].task_id,
-            "worker-b",
+            final_claim[0].task_id,
+            "worker-c",
             "delivery-reference-001",
         )
         .await
@@ -605,8 +649,8 @@ mod tests {
             complete_fulfillment_task(
                 &pool,
                 integration.integration_id,
-                reclaimed[0].task_id,
-                "worker-b",
+                final_claim[0].task_id,
+                "worker-c",
                 "different-delivery-reference",
             )
             .await,
