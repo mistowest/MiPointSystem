@@ -1914,8 +1914,8 @@ mod tests {
         assert_eq!(replay, StatusCode::NO_CONTENT);
 
         let order_status: String =
-            sqlx::query_scalar("SELECT status FROM commerce_orders WHERE id = $1")
-                .bind(order.order_id)
+            sqlx::query_scalar("SELECT status FROM commerce_orders WHERE order_reference = $1")
+                .bind(&order.order_reference)
                 .fetch_one(&pool)
                 .await
                 .expect("read webhook order status");
