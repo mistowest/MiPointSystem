@@ -601,6 +601,64 @@ mod tests {
         );
     }
 
+
+    #[tokio::test]
+    async fn retrieves_existing_payment_by_provider_reference() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock provider");
+        let address = listener.local_addr().expect("read mock provider address");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept provider request");
+            let mut request = Vec::new();
+            let mut chunk = [0_u8; 1024];
+            loop {
+                let read = stream
+                    .read(&mut chunk)
+                    .await
+                    .expect("read provider request");
+                assert!(read > 0);
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
+            assert!(request.starts_with("get /api/v1/sandbox/payments/mock-payment "));
+            assert!(request.contains("client-id: client-id"));
+            assert!(request.contains("client-secret: client-secret"));
+            let body = r#"{"paymentId":"mock-payment","status":"paid","amount":24.50}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream
+                .write_all(response.as_bytes())
+                .await
+                .expect("write provider response");
+        });
+
+        let client = ZPayClient::new(
+            "client-id".to_owned(),
+            "client-secret".to_owned(),
+            format!("http://{address}/api/v1/sandbox"),
+            Some("https://shop.example.test/v1/webhooks/zpay".to_owned()),
+        )
+        .expect("build mock sandbox client");
+        let payment = client
+            .get_payment("mock-payment")
+            .await
+            .expect("retrieve provider payment");
+        assert_eq!(payment.payment_id, "mock-payment");
+        assert_eq!(payment.status, "paid");
+        assert_eq!(payment.amount_cents, Some(2450));
+        server.await.expect("mock provider server completed");
+    }
+
     #[tokio::test]
     async fn creates_pix_with_exact_amount_and_persisted_idempotency_key() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
