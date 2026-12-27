@@ -202,6 +202,7 @@ pub async fn load_fulfillment_order(
         return Err(FulfillmentError::InvalidRequest);
     }
 
+    let mut tx = pool.begin().await?;
     let header = sqlx::query_as::<_, FulfillmentOrderRow>(
         "SELECT order_row.order_reference, order_row.currency, order_row.total_amount
            FROM commerce_fulfillment_tasks AS task
@@ -211,12 +212,13 @@ pub async fn load_fulfillment_order(
             AND task.locked_by = $2
             AND task.locked_until > now()
             AND order_row.integration_id = $3
-            AND order_row.status = 'fulfillment_pending'",
+            AND order_row.status = 'fulfillment_pending'
+          FOR SHARE OF task",
     )
     .bind(task_id)
     .bind(worker_id)
     .bind(integration_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?
     .ok_or(FulfillmentError::LeaseNotOwned)?;
 
@@ -230,8 +232,10 @@ pub async fn load_fulfillment_order(
           ORDER BY line_number",
     )
     .bind(task_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
+
+    tx.commit().await?;
 
     Ok(FulfillmentOrder {
         task_id,
