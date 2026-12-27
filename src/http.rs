@@ -1529,10 +1529,10 @@ mod tests {
         CreatePaymentAttempt, RecordVerifiedPaymentEvent, VerifiedPaymentEventKind,
         attach_provider_reference, create_payment_attempt, record_verified_payment_event,
     };
-    use crate::zpay::reconcile_zpay_payment_attempts;
     use crate::transactions::{
         ApplyWalletTransaction, WalletBucket, WalletTransactionDirection, apply_wallet_transaction,
     };
+    use crate::zpay::reconcile_zpay_payment_attempts;
     use http_body_util::BodyExt;
     use tower::ServiceExt;
 
@@ -2781,9 +2781,8 @@ mod tests {
                 let request = String::from_utf8_lossy(&request);
                 let path = request.split_whitespace().nth(1).expect("request path");
                 let payment_id = path.rsplit('/').next().expect("payment ID in path");
-                let body = format!(
-                    r#"{{"paymentId":"{payment_id}","status":"paid","amount":24.50}}"#
-                );
+                let body =
+                    format!(r#"{{"paymentId":"{payment_id}","status":"paid","amount":24.50}}"#);
                 let response = format!(
                     "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
                     body.len(),
@@ -2809,40 +2808,35 @@ mod tests {
         assert_eq!(reconciled, 2);
         server.await.expect("mock Z.PAY server completed");
 
-        let first_status: String = sqlx::query_scalar(
-            "SELECT status FROM commerce_orders WHERE order_reference = $1",
-        )
-        .bind(&orders[0].0)
-        .fetch_one(&pool)
-        .await
-        .expect("read reconciled paid order");
+        let first_status: String =
+            sqlx::query_scalar("SELECT status FROM commerce_orders WHERE order_reference = $1")
+                .bind(&orders[0].0)
+                .fetch_one(&pool)
+                .await
+                .expect("read reconciled paid order");
         assert_eq!(first_status, "paid");
-        let first_attempt_status: String = sqlx::query_scalar(
-            "SELECT status FROM commerce_payment_attempts WHERE id = $1",
-        )
-        .bind(orders[0].1)
-        .fetch_one(&pool)
-        .await
-        .expect("read reconciled successful attempt");
+        let first_attempt_status: String =
+            sqlx::query_scalar("SELECT status FROM commerce_payment_attempts WHERE id = $1")
+                .bind(orders[0].1)
+                .fetch_one(&pool)
+                .await
+                .expect("read reconciled successful attempt");
         assert_eq!(first_attempt_status, "succeeded");
 
-        let late_order_status: String = sqlx::query_scalar(
-            "SELECT status FROM commerce_orders WHERE order_reference = $1",
-        )
-        .bind(&orders[1].0)
-        .fetch_one(&pool)
-        .await
-        .expect("read late-success order");
+        let late_order_status: String =
+            sqlx::query_scalar("SELECT status FROM commerce_orders WHERE order_reference = $1")
+                .bind(&orders[1].0)
+                .fetch_one(&pool)
+                .await
+                .expect("read late-success order");
         assert_eq!(late_order_status, "pending_payment");
-        let late_attempt_status: String = sqlx::query_scalar(
-            "SELECT status FROM commerce_payment_attempts WHERE id = $1",
-        )
-        .bind(orders[1].1)
-        .fetch_one(&pool)
-        .await
-        .expect("read late-success attempt");
+        let late_attempt_status: String =
+            sqlx::query_scalar("SELECT status FROM commerce_payment_attempts WHERE id = $1")
+                .bind(orders[1].1)
+                .fetch_one(&pool)
+                .await
+                .expect("read late-success attempt");
         assert_eq!(late_attempt_status, "manual_review");
         pool.close().await;
     }
-
 }
