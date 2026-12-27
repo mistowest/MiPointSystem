@@ -98,7 +98,7 @@ mod tests {
             .await
             .expect("connect database");
         let suffix = Uuid::new_v4().simple().to_string();
-        let sku = format!("TEST-{}", &suffix[..12]);
+        let sku = format!("TEST-{}", &suffix[..12].to_ascii_uppercase());
 
         let product_id: Uuid = sqlx::query_scalar(
             "INSERT INTO catalog_products (sku, name, description, product_kind, status)
@@ -120,7 +120,7 @@ mod tests {
         .await
         .expect("create catalog offers");
 
-        let archived_sku = format!("ARCH-{}", &suffix[..12]);
+        let archived_sku = format!("ARCH-{}", &suffix[..12].to_ascii_uppercase());
         let archived_id: Uuid = sqlx::query_scalar(
             "INSERT INTO catalog_products (sku, name, product_kind, status)
              VALUES ($1, 'Archived item', 'service', 'archived')
