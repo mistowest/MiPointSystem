@@ -330,6 +330,7 @@ pub fn verify_webhook_signature(
 }
 
 
+#[cfg(test)]
 pub(crate) fn encode_hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
 
