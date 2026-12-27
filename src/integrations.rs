@@ -371,6 +371,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn fulfillment_scopes_round_trip_and_remain_independent() {
+        assert_eq!(
+            IntegrationScope::FulfillmentRead.as_str(),
+            "fulfillment:read"
+        );
+        assert_eq!(
+            IntegrationScope::FulfillmentWrite.as_str(),
+            "fulfillment:write"
+        );
+        assert!(matches!(
+            parse_scope("fulfillment:read"),
+            Ok(IntegrationScope::FulfillmentRead)
+        ));
+        assert!(matches!(
+            parse_scope("fulfillment:write"),
+            Ok(IntegrationScope::FulfillmentWrite)
+        ));
+        assert!(parse_scope("fulfillment:admin").is_err());
+    }
+
     #[tokio::test]
     async fn api_keys_authenticate_with_scopes_and_revoke_permanently() {
         let Ok(database_url) = std::env::var("TEST_DATABASE_URL") else {
