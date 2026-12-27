@@ -6,9 +6,12 @@ use uuid::Uuid;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FulfillmentTask {
     pub task_id: Uuid,
+    #[serde(skip_serializing)]
     pub order_id: Uuid,
     pub order_reference: String,
+    #[serde(skip_serializing)]
     pub integration_id: Uuid,
+    #[serde(skip_serializing)]
     pub user_id: Uuid,
     pub platform: String,
     pub external_user_id: String,
