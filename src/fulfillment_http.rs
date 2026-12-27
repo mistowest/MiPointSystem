@@ -313,6 +313,25 @@ mod tests {
             serde_json::from_slice(&body).expect("decode forbidden response");
         assert_eq!(error["error"], "insufficient_scope");
 
+        let response = router(pool.clone())
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!(
+                        "/v1/fulfillment/tasks/{}/renew",
+                        Uuid::new_v4()
+                    ))
+                    .header(CONTENT_TYPE, "application/json")
+                    .header(AUTHORIZATION, format!("Bearer {}", write_denied.token))
+                    .body(Body::from(
+                        r#"{"worker_id":"scope-test-worker","lease_seconds":60}"#,
+                    ))
+                    .expect("build lease renewal request"),
+            )
+            .await
+            .expect("call fulfillment lease renewal route");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
         let read_allowed = crate::integrations::create_integration(
             &pool,
             crate::integrations::CreateIntegration {
