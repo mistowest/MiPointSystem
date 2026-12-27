@@ -1010,9 +1010,9 @@ mod tests {
             .to_bytes();
         let body = String::from_utf8(body.to_vec()).expect("catalog response is UTF-8");
         assert!(body.contains(&sku));
-        assert!(body.contains("\\"currency\\":\\"BRL\\""));
-        assert!(body.contains("\\"amount\\":\\"3490\\""));
-        assert!(!body.contains("\\"currency\\":\\"MPT\\""));
+        assert!(body.contains(r#""currency":"BRL""#));
+        assert!(body.contains(r#""amount":"3490""#));
+        assert!(!body.contains(r#""currency":"MPT""#));
 
         let no_scope = create_integration(
             &pool,
