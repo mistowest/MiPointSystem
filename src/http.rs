@@ -18,6 +18,7 @@ use crate::history::{TransactionCursor, WalletHistoryError, get_wallet_transacti
 use crate::integrations::{
     AuthenticatedIntegration, IntegrationAuthError, IntegrationScope, authenticate_integration,
 };
+use crate::mpt_checkout::{MptCheckoutError, pay_order_with_mpt};
 use crate::orders::{CreateOrder, CreateOrderLine, OrderError, create_order};
 use crate::payments::{
     CreatePaymentAttempt, PaymentError, RecordVerifiedPaymentEvent, VerifiedPaymentEventKind,
@@ -154,6 +155,23 @@ struct OrderPixResponse {
 }
 
 #[derive(Deserialize)]
+struct MptCheckoutRequest {
+    idempotency_key: String,
+}
+
+#[derive(Serialize)]
+struct MptCheckoutResponse {
+    order_reference: String,
+    status: String,
+    currency: String,
+    amount: String,
+    promotional_debited: String,
+    earned_debited: String,
+    purchased_debited: String,
+    replayed: bool,
+}
+
+#[derive(Deserialize)]
 struct ZPayWebhookEnvelope {
     event: String,
     livemode: Option<bool>,
@@ -273,6 +291,7 @@ pub fn router(pool: PgPool) -> Router {
         .route("/orders", post(create_commerce_order))
         .route("/orders/{order_reference}", get(get_commerce_order))
         .route("/orders/{order_reference}/pix", post(create_order_pix))
+        .route("/orders/{order_reference}/mpt", post(create_order_mpt_payment))
         .route("/wallet", get(current_wallet))
         .route("/wallet/history", get(wallet_history))
         .route("/wallet/purchases", post(create_wallet_purchase))
@@ -607,6 +626,117 @@ async fn get_commerce_order(
             )
             .collect(),
     }))
+}
+
+
+async fn create_order_mpt_payment(
+    State(state): State<AppState>,
+    Extension(integration): Extension<AuthenticatedIntegration>,
+    Path(order_reference): Path<String>,
+    Json(request): Json<MptCheckoutRequest>,
+) -> Result<(StatusCode, Json<MptCheckoutResponse>), (StatusCode, Json<ApiErrorResponse>)> {
+    if integration
+        .require_scope(IntegrationScope::PaymentsWrite)
+        .is_err()
+    {
+        return Err(api_error(StatusCode::FORBIDDEN, "insufficient_scope"));
+    }
+    let Some(platform) = integration.platform.as_deref() else {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "integration_platform_not_configured",
+        ));
+    };
+    let receipt = pay_order_with_mpt(
+        &state.db,
+        integration.integration_id,
+        platform,
+        &order_reference,
+        &request.idempotency_key,
+    )
+    .await
+    .map_err(mpt_checkout_api_error)?;
+    let status = if receipt.replayed {
+        StatusCode::OK
+    } else {
+        StatusCode::CREATED
+    };
+    Ok((
+        status,
+        Json(MptCheckoutResponse {
+            order_reference: receipt.order_reference,
+            status: receipt.status,
+            currency: "MPT".to_owned(),
+            amount: receipt.amount.to_string(),
+            promotional_debited: receipt.promotional_debited.to_string(),
+            earned_debited: receipt.earned_debited.to_string(),
+            purchased_debited: receipt.purchased_debited.to_string(),
+            replayed: receipt.replayed,
+        }),
+    ))
+}
+
+fn mpt_checkout_api_error(
+    error: MptCheckoutError,
+) -> (StatusCode, Json<ApiErrorResponse>) {
+    match error {
+        MptCheckoutError::OrderNotFound => api_error(StatusCode::NOT_FOUND, "order_not_found"),
+        MptCheckoutError::UnsupportedCurrency => {
+            api_error(StatusCode::UNPROCESSABLE_ENTITY, "order_currency_must_be_mpt")
+        }
+        MptCheckoutError::WalletNotFound => api_error(StatusCode::NOT_FOUND, "wallet_not_found"),
+        MptCheckoutError::InsufficientFunds => {
+            api_error(StatusCode::PAYMENT_REQUIRED, "insufficient_mpt_balance")
+        }
+        MptCheckoutError::WalletInactive => {
+            api_error(StatusCode::CONFLICT, "wallet_inactive")
+        }
+        MptCheckoutError::UserUnavailable => {
+            api_error(StatusCode::CONFLICT, "wallet_owner_unavailable")
+        }
+        MptCheckoutError::AttemptNotPayable => {
+            api_error(StatusCode::CONFLICT, "payment_attempt_not_payable_use_new_key")
+        }
+        MptCheckoutError::ReservationExpired => {
+            api_error(StatusCode::CONFLICT, "mpt_reservation_expired_use_new_key")
+        }
+        MptCheckoutError::Payment(error) => payment_api_error(error),
+        MptCheckoutError::Reservation(error) => match error {
+            PurchaseReservationError::InvalidAmount
+            | PurchaseReservationError::InvalidRequest => {
+                api_error(StatusCode::BAD_REQUEST, "invalid_mpt_checkout_request")
+            }
+            PurchaseReservationError::WalletNotFound => {
+                api_error(StatusCode::NOT_FOUND, "wallet_not_found")
+            }
+            PurchaseReservationError::WalletInactive => {
+                api_error(StatusCode::CONFLICT, "wallet_inactive")
+            }
+            PurchaseReservationError::UserUnavailable => {
+                api_error(StatusCode::CONFLICT, "wallet_owner_unavailable")
+            }
+            PurchaseReservationError::InsufficientFunds => {
+                api_error(StatusCode::PAYMENT_REQUIRED, "insufficient_mpt_balance")
+            }
+            PurchaseReservationError::IdempotencyConflict => {
+                api_error(StatusCode::CONFLICT, "idempotency_conflict")
+            }
+            PurchaseReservationError::ReservationNotFound => {
+                api_error(StatusCode::NOT_FOUND, "reservation_not_found")
+            }
+            PurchaseReservationError::ReservationNotPending
+            | PurchaseReservationError::ReservationExpired => {
+                api_error(StatusCode::CONFLICT, "mpt_reservation_not_payable")
+            }
+            PurchaseReservationError::LedgerAccountNotFound => {
+                api_error(StatusCode::SERVICE_UNAVAILABLE, "ledger_unavailable")
+            }
+            PurchaseReservationError::Database(error) => {
+                tracing::error!(%error, "MPT checkout reservation database error");
+                api_error(StatusCode::SERVICE_UNAVAILABLE, "payments_unavailable")
+            }
+        },
+    }
 }
 
 async fn create_order_pix(
