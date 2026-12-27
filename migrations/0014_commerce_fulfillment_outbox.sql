@@ -24,6 +24,13 @@ CREATE TABLE commerce_fulfillment_tasks (
     )
 );
 
+-- Backfill orders that were already paid before the outbox was introduced.
+INSERT INTO commerce_fulfillment_tasks (order_id)
+SELECT id
+  FROM commerce_orders
+ WHERE status IN ('paid', 'fulfillment_pending')
+ON CONFLICT (order_id) DO NOTHING;
+
 CREATE INDEX idx_commerce_fulfillment_tasks_pending
     ON commerce_fulfillment_tasks(available_at, created_at, id)
     WHERE status = 'pending';
