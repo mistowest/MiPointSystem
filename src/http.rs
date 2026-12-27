@@ -1910,10 +1910,21 @@ mod tests {
         .expect("process signed sandbox webhook");
         assert_eq!(response, StatusCode::NO_CONTENT);
 
-        let replay = zpay_webhook(State(state), headers, Bytes::from(body))
-            .await
-            .expect("replay signed sandbox webhook");
+        let replay = zpay_webhook(
+            State(state.clone()),
+            headers.clone(),
+            Bytes::from(body.clone()),
+        )
+        .await
+        .expect("replay signed sandbox webhook");
         assert_eq!(replay, StatusCode::NO_CONTENT);
+
+        let mut invalid_headers = headers;
+        invalid_headers.insert("x-zpay-signature", "00".parse().unwrap());
+        assert_eq!(
+            zpay_webhook(State(state), invalid_headers, Bytes::from(body)).await,
+            Err(StatusCode::UNAUTHORIZED)
+        );
 
         let order_status: String =
             sqlx::query_scalar("SELECT status FROM commerce_orders WHERE order_reference = $1")
