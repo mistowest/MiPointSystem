@@ -33,7 +33,9 @@ CREATE TABLE commerce_payment_attempts (
     CONSTRAINT commerce_payment_attempts_idempotency_unique
         UNIQUE (idempotency_scope, idempotency_key),
     CONSTRAINT commerce_payment_attempts_provider_reference_unique
-        UNIQUE (provider, provider_reference)
+        UNIQUE (provider, provider_reference),
+    CONSTRAINT commerce_payment_attempts_id_provider_unique
+        UNIQUE (id, provider)
 );
 
 CREATE INDEX idx_commerce_payment_attempts_order
@@ -44,7 +46,7 @@ CREATE UNIQUE INDEX idx_commerce_payment_attempts_one_active_per_order
 
 CREATE TABLE commerce_payment_events (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    attempt_id UUID NOT NULL REFERENCES commerce_payment_attempts(id),
+    attempt_id UUID NOT NULL,
     provider TEXT NOT NULL CHECK (provider ~ '^[a-z0-9_-]{2,32}$'),
     provider_event_id TEXT NOT NULL
         CHECK (length(btrim(provider_event_id)) BETWEEN 1 AND 200),
@@ -55,7 +57,10 @@ CREATE TABLE commerce_payment_events (
         CHECK (disposition IN ('applied', 'duplicate_state', 'manual_review')),
     received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT commerce_payment_events_provider_event_unique
-        UNIQUE (provider, provider_event_id)
+        UNIQUE (provider, provider_event_id),
+    CONSTRAINT commerce_payment_events_attempt_provider_fk
+        FOREIGN KEY (attempt_id, provider)
+        REFERENCES commerce_payment_attempts(id, provider)
 );
 
 CREATE INDEX idx_commerce_payment_events_attempt
