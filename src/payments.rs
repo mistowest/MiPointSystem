@@ -471,4 +471,189 @@ mod tests {
             Err(PaymentError::InvalidRequest)
         ));
     }
+
+    async fn create_test_order(pool: &PgPool, suffix: &str) -> String {
+        use crate::identity::register_verified_identity;
+        use crate::integrations::{CreateIntegration, IntegrationScope, create_integration};
+        use crate::orders::{CreateOrder, CreateOrderLine, create_order};
+
+        let platform = format!("paytest-{}", &suffix[..8]);
+        let external_user_id = format!("payment-user-{suffix}");
+        let identity = register_verified_identity(pool, &platform, &external_user_id)
+            .await
+            .expect("register verified payment identity");
+        let integration = create_integration(
+            pool,
+            CreateIntegration {
+                name: "Payment test integration".to_owned(),
+                platform: platform.clone(),
+                scopes: vec![IntegrationScope::OrdersCreate],
+                expires_at: None,
+            },
+        )
+        .await
+        .expect("create payment test integration");
+        let sku = format!("PAYMENT-{}", &suffix[..12].to_ascii_uppercase());
+        sqlx::query(
+            "INSERT INTO catalog_products (sku, name, product_kind, status)
+             VALUES ($1, 'Payment test product', 'digital', 'active')",
+        )
+        .bind(&sku)
+        .execute(pool)
+        .await
+        .expect("create payment test product");
+        sqlx::query(
+            "INSERT INTO catalog_offers (product_id, version, currency, amount, status)
+             SELECT id, 1, 'BRL', 2450, 'published'
+               FROM catalog_products WHERE sku = $1",
+        )
+        .bind(&sku)
+        .execute(pool)
+        .await
+        .expect("publish payment test offer");
+        create_order(
+            pool,
+            CreateOrder {
+                integration_id: integration.integration_id,
+                user_id: identity.user_id,
+                platform,
+                external_user_id,
+                idempotency_key: format!("payment-order-{suffix}"),
+                lines: vec![CreateOrderLine {
+                    sku,
+                    offer_version: 1,
+                    quantity: 1,
+                }],
+            },
+        )
+        .await
+        .expect("create payment test order")
+        .order_reference
+    }
+
+    #[tokio::test]
+    async fn payment_attempts_and_verified_events_are_idempotent_and_order_safe() {
+        let Ok(database_url) = std::env::var("TEST_DATABASE_URL") else {
+            return;
+        };
+        let pool = PgPool::connect(&database_url)
+            .await
+            .expect("connect database");
+        let suffix = Uuid::new_v4().simple().to_string();
+        let order_reference = create_test_order(&pool, &suffix).await;
+        let request = CreatePaymentAttempt {
+            order_reference: order_reference.clone(),
+            provider: "zpay".to_owned(),
+            idempotency_key: format!("attempt-{suffix}"),
+        };
+        let first = create_payment_attempt(&pool, request.clone())
+            .await
+            .expect("create payment attempt");
+        assert_eq!(first.amount, 2450);
+        assert_eq!(first.currency, "BRL");
+        assert_eq!(first.status, "pending");
+        assert!(!first.replayed);
+
+        let replay = create_payment_attempt(&pool, request.clone())
+            .await
+            .expect("replay payment attempt");
+        assert_eq!(
+            replay,
+            PaymentAttemptReceipt {
+                replayed: true,
+                ..first.clone()
+            }
+        );
+        let mut conflicting = request;
+        conflicting.provider = "other-provider".to_owned();
+        assert!(matches!(
+            create_payment_attempt(&pool, conflicting).await,
+            Err(PaymentError::IdempotencyConflict)
+        ));
+
+        let event = RecordVerifiedPaymentEvent {
+            attempt_id: first.attempt_id,
+            provider: "zpay".to_owned(),
+            provider_event_id: format!("evt-success-{suffix}"),
+            kind: VerifiedPaymentEventKind::Succeeded,
+            payload: format!("verified-success-{suffix}").into_bytes(),
+        };
+        let applied = record_verified_payment_event(&pool, event.clone())
+            .await
+            .expect("record verified success");
+        assert_eq!(applied.status, "succeeded");
+        assert_eq!(applied.disposition, "applied");
+        assert!(!applied.replayed);
+
+        let event_replay = record_verified_payment_event(&pool, event.clone())
+            .await
+            .expect("replay verified success");
+        assert!(event_replay.replayed);
+        assert_eq!(event_replay.status, "succeeded");
+
+        let order_status: String =
+            sqlx::query_scalar("SELECT status FROM commerce_orders WHERE order_reference = $1")
+                .bind(&order_reference)
+                .fetch_one(&pool)
+                .await
+                .expect("read paid order status");
+        assert_eq!(order_status, "paid");
+
+        let mut conflicting_event = event;
+        conflicting_event.payload = b"different payload".to_vec();
+        assert!(matches!(
+            record_verified_payment_event(&pool, conflicting_event).await,
+            Err(PaymentError::EventConflict)
+        ));
+
+        let late_order = create_test_order(&pool, &format!("late{suffix}")).await;
+        let late_attempt = create_payment_attempt(
+            &pool,
+            CreatePaymentAttempt {
+                order_reference: late_order.clone(),
+                provider: "zpay".to_owned(),
+                idempotency_key: format!("late-attempt-{suffix}"),
+            },
+        )
+        .await
+        .expect("create late-payment attempt");
+        let failed = record_verified_payment_event(
+            &pool,
+            RecordVerifiedPaymentEvent {
+                attempt_id: late_attempt.attempt_id,
+                provider: "zpay".to_owned(),
+                provider_event_id: format!("evt-failed-{suffix}"),
+                kind: VerifiedPaymentEventKind::Failed,
+                payload: b"verified failure".to_vec(),
+            },
+        )
+        .await
+        .expect("record verified failure");
+        assert_eq!(failed.status, "failed");
+
+        let late_success = record_verified_payment_event(
+            &pool,
+            RecordVerifiedPaymentEvent {
+                attempt_id: late_attempt.attempt_id,
+                provider: "zpay".to_owned(),
+                provider_event_id: format!("evt-late-success-{suffix}"),
+                kind: VerifiedPaymentEventKind::Succeeded,
+                payload: b"verified late success".to_vec(),
+            },
+        )
+        .await
+        .expect("record late verified success");
+        assert_eq!(late_success.status, "manual_review");
+        assert_eq!(late_success.disposition, "manual_review");
+
+        let late_order_status: String =
+            sqlx::query_scalar("SELECT status FROM commerce_orders WHERE order_reference = $1")
+                .bind(late_order)
+                .fetch_one(&pool)
+                .await
+                .expect("read late order status");
+        assert_eq!(late_order_status, "pending_payment");
+        pool.close().await;
+    }
+
 }
