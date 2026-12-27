@@ -116,9 +116,9 @@ No automated refund or entitlement-revocation endpoint should be enabled until t
 2. [x] Add scoped order creation with immutable catalog snapshots and idempotency, without claiming payment success.
 3. [x] Add internal provider-neutral payment attempts and verified event inbox.
 4. [x] Add Z.PAY Pix charge creation, retry-safe provider idempotency, and signed webhook processing.
-5. Integrate MPT checkout using the existing reservation lifecycle and BRL checkout through a separately reviewed provider adapter.
-5. Add idempotent fulfillment jobs and entitlement records.
-6. Add refund/dispute workflows only after product-specific revocation and accounting policies are approved.
+5. Integrate MPT checkout using the existing wallet reservation lifecycle; do not treat a Z.PAY Pix payment as an MPT wallet credit.
+6. Add idempotent fulfillment jobs and entitlement records.
+7. Add refund/dispute workflows only after product-specific revocation and accounting policies are approved.
 
 Each stage must include PostgreSQL invariant tests, service tests for concurrency/idempotency, scoped HTTP tests, and CI validation on the final commit.
 
