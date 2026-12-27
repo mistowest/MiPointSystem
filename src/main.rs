@@ -2,6 +2,7 @@ pub mod catalog;
 mod config;
 mod db;
 pub mod history;
+pub mod fulfillment;
 mod http;
 pub mod identity;
 pub mod integrations;
