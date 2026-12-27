@@ -2,95 +2,95 @@
 
 **Status:** Implemented as an authenticated integration API. It exposes the durable fulfillment outbox handoff; it does not deliver products or create entitlements.
 
-All routes use the \`/v1\` prefix and require an integration bearer token:
+All routes use the `/v1` prefix and require an integration bearer token:
 
-\`\`\`http
+```http
 Authorization: Bearer mpt_<key-id>.<secret>
-\`\`\`
+```
 
 ## Authorization scopes
 
-- \`fulfillment:read\`: load an order snapshot while the caller owns an active task lease.
-- \`fulfillment:write\`: claim tasks, retry tasks, and confirm completion.
+- `fulfillment:read`: load an order snapshot while the caller owns an active task lease.
+- `fulfillment:write`: claim tasks, retry tasks, and confirm completion.
 
-Grant only the scopes required by the worker. These scopes are independent of \`orders:read\` and \`payments:write\`.
+Grant only the scopes required by the worker. These scopes are independent of `orders:read` and `payments:write`.
 
 ## Claim tasks
 
-\`POST /v1/fulfillment/tasks\`
+`POST /v1/fulfillment/tasks`
 
-Requires \`fulfillment:write\`.
+Requires `fulfillment:write`.
 
-\`\`\`json
+```json
 {
   "worker_id": "delivery-worker-01",
   "batch_size": 10,
   "lease_seconds": 60
 }
-\`\`\`
+```
 
-The response is an array of leased tasks. Each task includes its stable \`task_id\`, order reference, integration/customer context, attempt count, and lease expiry. Batch size is limited to 1–100 and leases to 15–3600 seconds. Use a unique worker ID for each concurrently running worker process. Expired leases can be reclaimed by another worker.
+The response is an array of leased tasks. Each task includes its stable `task_id`, order reference, integration/customer context, attempt count, and lease expiry. Batch size is limited to 1–100 and leases to 15–3600 seconds. Use a unique worker ID for each concurrently running worker process. Expired leases can be reclaimed by another worker.
 
 ## Load immutable order snapshot
 
-\`GET /v1/fulfillment/tasks/{task_id}?worker_id=delivery-worker-01\`
+`GET /v1/fulfillment/tasks/{task_id}?worker_id=delivery-worker-01`
 
-Requires \`fulfillment:read\`.
+Requires `fulfillment:read`.
 
 Returns the order currency, total, and immutable line snapshots. The request succeeds only for the integration and worker that currently own the active lease. The database read holds a row-level share lock on the task until the snapshot transaction finishes, preventing concurrent lease reclamation during the read.
 
 ## Retry a task
 
-\`POST /v1/fulfillment/tasks/{task_id}/retry\`
+`POST /v1/fulfillment/tasks/{task_id}/retry`
 
-Requires \`fulfillment:write\`.
+Requires `fulfillment:write`.
 
-\`\`\`json
+```json
 {
   "worker_id": "delivery-worker-01",
   "delay_seconds": 30
 }
-\`\`\`
+```
 
-The task returns to the pending queue only if the caller still owns its active lease. Delay is limited to 1–86400 seconds. A stale or foreign worker receives \`409 lease_not_owned\`.
+The task returns to the pending queue only if the caller still owns its active lease. Delay is limited to 1–86400 seconds. A stale or foreign worker receives `409 lease_not_owned`.
 
 ## Confirm delivery
 
-\`POST /v1/fulfillment/tasks/{task_id}/complete\`
+`POST /v1/fulfillment/tasks/{task_id}/complete`
 
-Requires \`fulfillment:write\`.
+Requires `fulfillment:write`.
 
-\`\`\`json
+```json
 {
   "worker_id": "delivery-worker-01",
   "delivery_reference": "provider-delivery-123"
 }
-\`\`\`
+```
 
-Completion and the order transition to \`fulfilled\` occur in one database transaction. Repeating the same delivery reference is idempotent. A different reference after completion returns \`409 completion_conflict\`. Completion requires the active lease.
+Completion and the order transition to `fulfilled` occur in one database transaction. Repeating the same delivery reference is idempotent. A different reference after completion returns `409 completion_conflict`. Completion requires the active lease.
 
 ## Error responses
 
 Errors use a stable JSON envelope:
 
-\`\`\`json
+```json
 { "error": "lease_not_owned" }
-\`\`\`
+```
 
 | HTTP | Error | Meaning |
 |---:|---|---|
-| 400 | \`invalid_request\` | Invalid worker ID, bounds, delay, or delivery reference. |
+| 400 | `invalid_request` | Invalid worker ID, bounds, delay, or delivery reference. |
 | 401 | — | Missing or invalid bearer token. |
-| 403 | \`insufficient_scope\` | Token lacks the required fulfillment scope. |
-| 404 | \`task_not_found\` | Task is not visible to this integration. |
-| 409 | \`lease_not_owned\` | Lease is expired or belongs to another worker. |
-| 409 | \`completion_conflict\` | Task was completed with a different delivery reference. |
-| 409 | \`order_not_fulfillable\` | Order is not in the expected lifecycle state. |
-| 503 | \`fulfillment_unavailable\` | Database operation failed. |
+| 403 | `insufficient_scope` | Token lacks the required fulfillment scope. |
+| 404 | `task_not_found` | Task is not visible to this integration. |
+| 409 | `lease_not_owned` | Lease is expired or belongs to another worker. |
+| 409 | `completion_conflict` | Task was completed with a different delivery reference. |
+| 409 | `order_not_fulfillable` | Order is not in the expected lifecycle state. |
+| 503 | `fulfillment_unavailable` | Database operation failed. |
 
 ## Worker requirements
 
-- Use \`task_id\` as the downstream provider's idempotency key.
+- Use `task_id` as the downstream provider's idempotency key.
 - Keep worker IDs unique per concurrent process and stable during that process lifetime.
 - Do not start delivery unless the snapshot request succeeds.
 - Treat a timeout after a delivery request as an uncertain outcome; query/retry downstream using the same idempotency key before attempting a new delivery.
