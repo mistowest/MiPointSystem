@@ -1,8 +1,8 @@
 pub mod catalog;
 mod config;
 mod db;
-pub mod history;
 pub mod fulfillment;
+pub mod history;
 mod http;
 pub mod identity;
 pub mod integrations;
