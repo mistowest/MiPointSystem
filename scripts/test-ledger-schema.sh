@@ -18,6 +18,7 @@ psql_cmd=(psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1)
 "${psql_cmd[@]}" -f "$root/migrations/0010_commerce_orders.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0011_commerce_payments.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0012_order_read_scope.sql"
+"${psql_cmd[@]}" -f "$root/migrations/0013_zpay_reconciliation_tracking.sql"
 
 user_id="00000000-0000-4000-8000-000000000001"
 wallet_id="00000000-0000-4000-8000-000000000002"
@@ -445,4 +446,4 @@ VALUES
 COMMIT;
 "
 
-echo "All PostgreSQL ledger, Rewards treasury, integration authentication, wallet reservation, catalog, commerce order, and payment schema tests passed."
+echo "All PostgreSQL ledger, Rewards treasury, integration authentication, wallet reservation, catalog, commerce order, and Z.PAY reconciliation schema tests passed."
