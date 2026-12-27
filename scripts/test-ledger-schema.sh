@@ -16,6 +16,7 @@ psql_cmd=(psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1)
 "${psql_cmd[@]}" -f "$root/migrations/0008_wallet_purchase_reservations.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0009_catalog_foundation.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0010_commerce_orders.sql"
+"${psql_cmd[@]}" -f "$root/migrations/0011_commerce_payments.sql"
 
 user_id="00000000-0000-4000-8000-000000000001"
 wallet_id="00000000-0000-4000-8000-000000000002"
@@ -37,6 +38,8 @@ reservation_id="00000000-0000-4000-8000-000000000050"
 catalog_product_id="00000000-0000-4000-8000-000000000060"
 catalog_offer_id="00000000-0000-4000-8000-000000000061"
 commerce_order_id="00000000-0000-4000-8000-000000000070"
+payment_attempt_id="00000000-0000-4000-8000-000000000080"
+payment_event_id="00000000-0000-4000-8000-000000000081"
 
 "${psql_cmd[@]}" <<SQL
 INSERT INTO users (id) VALUES ('$user_id');
@@ -111,6 +114,20 @@ VALUES
     ('$commerce_order_id', 1, '$catalog_product_id', '$catalog_offer_id',
      'SCHEMA-CATALOG-01', 'Schema catalog item', 'digital', 1,
      'BRL', 2, 1290, 2580);
+INSERT INTO commerce_payment_attempts
+    (id, order_id, provider, currency, amount, idempotency_scope,
+     idempotency_key, request_hash)
+VALUES
+    ('$payment_attempt_id', '$commerce_order_id', 'schema-test', 'BRL', 2580,
+     'order:$commerce_order_id', 'payment-schema-test',
+     digest(convert_to('payment-schema-test', 'UTF8'), 'sha256'));
+INSERT INTO commerce_payment_events
+    (id, attempt_id, provider, provider_event_id, event_type, payload_hash, disposition)
+VALUES
+    ('$payment_event_id', '$payment_attempt_id', 'schema-test', 'event-schema-01',
+     'payment.processing', digest(convert_to('event-schema-01', 'UTF8'), 'sha256'), 'applied');
+UPDATE commerce_payment_attempts SET status = 'processing'
+WHERE id = '$payment_attempt_id';
 COMMIT;
 
 -- Fund a 100 MPT allocation and consume 40 MPT through a reward grant.
@@ -321,6 +338,26 @@ expect_failure "truncate purchase reservations" -c "
 TRUNCATE wallet_purchase_reservations;
 "
 
+expect_failure "rewrite immutable payment attempt amount" -c "
+UPDATE commerce_payment_attempts SET amount = 1 WHERE id = '$payment_attempt_id';
+"
+
+expect_failure "invalid payment attempt state regression" -c "
+UPDATE commerce_payment_attempts SET status = 'pending' WHERE id = '$payment_attempt_id';
+"
+
+expect_failure "update immutable payment event" -c "
+UPDATE commerce_payment_events SET event_type = 'payment.succeeded' WHERE id = '$payment_event_id';
+"
+
+expect_failure "delete immutable payment event" -c "
+DELETE FROM commerce_payment_events WHERE id = '$payment_event_id';
+"
+
+expect_failure "truncate immutable payment events" -c "
+TRUNCATE commerce_payment_events;
+"
+
 expect_failure "rewrite immutable commerce order total" -c "
 UPDATE commerce_orders SET total_amount = 1 WHERE id = '$commerce_order_id';
 "
@@ -373,4 +410,4 @@ VALUES
 COMMIT;
 "
 
-echo "All PostgreSQL ledger, Rewards treasury, integration authentication, wallet reservation, catalog, and commerce order schema tests passed."
+echo "All PostgreSQL ledger, Rewards treasury, integration authentication, wallet reservation, catalog, commerce order, and payment schema tests passed."
