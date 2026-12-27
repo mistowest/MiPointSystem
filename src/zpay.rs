@@ -119,6 +119,7 @@ impl ZPayClient {
         );
         if (parsed.scheme() != "https" && !local_http)
             || (parsed.scheme() == "https" && !official_host)
+            || (official_host && parsed.port().is_some())
             || (local_http && !api_path)
             || (official_host && !api_path)
             || !parsed.username().is_empty()
@@ -372,6 +373,15 @@ mod tests {
 
     #[test]
     fn rejects_insecure_remote_base_urls_and_accepts_https() {
+        assert!(matches!(
+            ZPayClient::new(
+                "client-id".to_owned(),
+                "client-secret".to_owned(),
+                "https://payments.example.test/api/v1".to_owned(),
+                None,
+            ),
+            Err(ZPayError::InvalidBaseUrl)
+        ));
         assert!(matches!(
             ZPayClient::new(
                 "client-id".to_owned(),
