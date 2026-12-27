@@ -355,6 +355,44 @@ pub async fn complete_fulfillment_task(
     })
 }
 
+/// Extends an active lease without allowing a stale worker to resurrect it.
+pub async fn renew_fulfillment_lease(
+    pool: &PgPool,
+    integration_id: Uuid,
+    task_id: Uuid,
+    worker_id: &str,
+    lease_seconds: i64,
+) -> Result<chrono::DateTime<chrono::Utc>, FulfillmentError> {
+    if worker_id.trim().is_empty()
+        || worker_id.len() > 128
+        || worker_id.chars().any(char::is_whitespace)
+        || !(15..=3600).contains(&lease_seconds)
+    {
+        return Err(FulfillmentError::InvalidRequest);
+    }
+
+    sqlx::query_scalar(
+        "UPDATE commerce_fulfillment_tasks AS task
+            SET locked_until = now() + make_interval(secs => $4::int),
+                updated_at = now()
+           FROM commerce_orders AS order_row
+          WHERE task.id = $1
+            AND task.order_id = order_row.id
+            AND order_row.integration_id = $2
+            AND task.status = 'processing'
+            AND task.locked_by = $3
+            AND task.locked_until > now()
+         RETURNING task.locked_until",
+    )
+    .bind(task_id)
+    .bind(integration_id)
+    .bind(worker_id)
+    .bind(lease_seconds as i32)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(FulfillmentError::LeaseNotOwned)
+}
+
 /// Returns a failed delivery to the queue with a bounded delay.
 pub async fn retry_fulfillment_task(
     pool: &PgPool,
@@ -538,6 +576,28 @@ mod tests {
         assert_eq!(claimed[0].attempt_count, 1);
         assert!(matches!(
             load_fulfillment_order(&pool, Uuid::new_v4(), claimed[0].task_id, "worker-a").await,
+            Err(FulfillmentError::LeaseNotOwned)
+        ));
+
+        let renewed_until = renew_fulfillment_lease(
+            &pool,
+            integration.integration_id,
+            claimed[0].task_id,
+            "worker-a",
+            120,
+        )
+        .await
+        .expect("renew active fulfillment lease");
+        assert!(renewed_until > claimed[0].locked_until);
+        assert!(matches!(
+            renew_fulfillment_lease(
+                &pool,
+                Uuid::new_v4(),
+                claimed[0].task_id,
+                "worker-a",
+                120
+            )
+            .await,
             Err(FulfillmentError::LeaseNotOwned)
         ));
 
