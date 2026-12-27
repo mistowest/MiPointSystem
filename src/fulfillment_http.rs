@@ -17,8 +17,7 @@ use crate::{
         complete_fulfillment_task, load_fulfillment_order, retry_fulfillment_task,
     },
     integrations::{
-        AuthenticatedIntegration, IntegrationAuthError, IntegrationScope,
-        authenticate_integration,
+        AuthenticatedIntegration, IntegrationAuthError, IntegrationScope, authenticate_integration,
     },
 };
 
@@ -59,10 +58,7 @@ pub fn router(pool: PgPool) -> Router {
             "/v1/fulfillment/tasks/{task_id}/complete",
             post(complete_task),
         )
-        .route(
-            "/v1/fulfillment/tasks/{task_id}/retry",
-            post(retry_task),
-        )
+        .route("/v1/fulfillment/tasks/{task_id}/retry", post(retry_task))
         .layer(DefaultBodyLimit::max(65_536))
         .route_layer(middleware::from_fn_with_state(
             pool.clone(),
@@ -180,9 +176,7 @@ fn require_scope(
         .map_err(|_| api_error(StatusCode::FORBIDDEN, "insufficient_scope"))
 }
 
-fn map_fulfillment_error(
-    error: FulfillmentError,
-) -> (StatusCode, Json<ApiError>) {
+fn map_fulfillment_error(error: FulfillmentError) -> (StatusCode, Json<ApiError>) {
     match error {
         FulfillmentError::InvalidRequest => api_error(StatusCode::BAD_REQUEST, "invalid_request"),
         FulfillmentError::TaskNotFound => api_error(StatusCode::NOT_FOUND, "task_not_found"),
