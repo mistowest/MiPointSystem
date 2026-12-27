@@ -171,7 +171,11 @@ pub async fn create_payment_attempt(
         request.order_reference,
         request.provider.len(),
         request.provider,
-    ) + &format!(":{}:{}", request.request_context.len(), request.request_context);
+    ) + &format!(
+        ":{}:{}",
+        request.request_context.len(),
+        request.request_context
+    );
     let request_hash: Vec<u8> =
         sqlx::query_scalar("SELECT digest(convert_to($1, 'UTF8'), 'sha256')")
             .bind(&canonical_request)
@@ -329,8 +333,7 @@ pub async fn find_payment_attempt_for_provider_event(
     let Some(attempt) = by_key.or(by_reference) else {
         return Ok(None);
     };
-    if provider_idempotency_key
-        .is_some_and(|key| attempt.provider_idempotency_key != key)
+    if provider_idempotency_key.is_some_and(|key| attempt.provider_idempotency_key != key)
         || provider_reference.is_some_and(|reference| {
             attempt
                 .provider_reference
