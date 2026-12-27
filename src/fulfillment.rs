@@ -534,30 +534,43 @@ mod tests {
         .expect("expire worker lease");
 
         assert!(matches!(
-            load_fulfillment_order(&pool, integration.integration_id, claimed[0].task_id, "worker-a").await,
+            load_fulfillment_order(
+                &pool,
+                integration.integration_id,
+                claimed[0].task_id,
+                "worker-a"
+            )
+            .await,
             Err(FulfillmentError::LeaseNotOwned)
         ));
         assert!(matches!(
-            retry_fulfillment_task(&pool, integration.integration_id, claimed[0].task_id, "worker-a", 30).await,
+            retry_fulfillment_task(
+                &pool,
+                integration.integration_id,
+                claimed[0].task_id,
+                "worker-a",
+                30
+            )
+            .await,
             Err(FulfillmentError::LeaseNotOwned)
         ));
 
-        let reclaimed = claim_fulfillment_tasks(
-            &pool,
-            integration.integration_id,
-            "worker-b",
-            10,
-            60,
-        )
-        .await
-        .expect("reclaim expired fulfillment lease");
+        let reclaimed =
+            claim_fulfillment_tasks(&pool, integration.integration_id, "worker-b", 10, 60)
+                .await
+                .expect("reclaim expired fulfillment lease");
         assert_eq!(reclaimed.len(), 1);
         assert_eq!(reclaimed[0].task_id, claimed[0].task_id);
         assert_eq!(reclaimed[0].attempt_count, 2);
 
-        let payload = load_fulfillment_order(&pool, integration.integration_id, reclaimed[0].task_id, "worker-b")
-            .await
-            .expect("load immutable fulfillment order");
+        let payload = load_fulfillment_order(
+            &pool,
+            integration.integration_id,
+            reclaimed[0].task_id,
+            "worker-b",
+        )
+        .await
+        .expect("load immutable fulfillment order");
         assert_eq!(payload.total_amount, 3980);
         assert_eq!(payload.lines.len(), 1);
         assert_eq!(payload.lines[0].sku, sku);
@@ -576,6 +589,7 @@ mod tests {
         assert!(!completed.replayed);
         let replay = complete_fulfillment_task(
             &pool,
+            integration.integration_id,
             reclaimed[0].task_id,
             "worker-b",
             "delivery-reference-001",
