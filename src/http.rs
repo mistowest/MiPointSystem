@@ -2069,7 +2069,6 @@ mod tests {
         headers.insert("x-zpay-sandbox", "1".parse().unwrap());
         headers.insert("x-zpay-timestamp", timestamp.parse().unwrap());
         headers.insert("x-zpay-signature", signature.parse().unwrap());
-        headers.insert("x-zpay-signature-alg", "sha256".parse().unwrap());
         headers.insert("x-zpay-event", "sandbox.payment.paid".parse().unwrap());
         let state = AppState {
             db: pool.clone(),
