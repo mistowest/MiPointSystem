@@ -1,6 +1,6 @@
 # Commerce Domain Specification
 
-**Status:** Order creation and internal provider-neutral payment attempt/event services implemented; public payment adapters, fulfillment, and entitlement mutations remain disabled.  
+**Status:** Order creation and Z.PAY Pix checkout with signed webhook processing implemented; MPT checkout, fulfillment, refunds, and entitlement mutations remain disabled.  
 **Scope:** Catalog, orders, payment linkage, fulfillment, and entitlements in MiPointSystem.
 
 ## 1. Domain boundaries
@@ -65,12 +65,12 @@ Commerce must not treat a browser redirect, client callback, or unverified webho
 - BRL payments are confirmed only by the payment adapter after provider authentication/signature validation and authoritative status verification.
 - MPT payments use the Core wallet purchase operation or reservation lifecycle. A completed reservation is the debit confirmation; a pending reservation is not payment.
 - Payment attempts have provider-neutral IDs and idempotency keys, with provider-specific identifiers stored separately. The internal foundation snapshots the order currency/amount, persists a stable provider idempotency key before any outbound request, allows one active attempt per order, and protects provider references from replacement.
-- Provider events are append-only, deduplicated by provider event ID, payload-hashed (raw payloads are not retained), and processed idempotently. Only a provider adapter that has verified the signature and authoritative provider status may call the internal verified-event service.
-- Late success after a failed/cancelled attempt or a closed order is recorded for manual review; it must not silently mark the order paid. The payment foundation has no public HTTP route and does not yet integrate with Z.PAY or another provider.
+- Provider events are append-only, deduplicated by provider event ID, payload-hashed (raw payloads are not retained), and processed idempotently. The Z.PAY webhook verifies the timestamped HMAC-SHA256 signature over the exact raw body before calling the internal verified-event service.
+- Late success after a failed/cancelled attempt or a closed order is recorded for manual review; it must not silently mark the order paid. Z.PAY Pix checkout is exposed only through the authenticated payments:write route; the webhook is public but signature-verified and body-size limited.
 - Payment amount and currency must match the immutable order total exactly before the order can become paid.
 - Provider credentials are deployment secrets and must never be stored in catalog/order rows or logs.
 
-The Z.PAY adapter is a later provider-specific implementation. This contract does not assume provider API fields, webhook formats, fees, settlement timing, or refund behavior.
+The current Z.PAY adapter creates and retrieves Pix charges through the provider API, uses a persisted provider idempotency key across uncertain retries, and accepts payment.created, payment.paid, payment.failed, and payment.expired events only after signature and snapshot validation. Provider settlement timing, fee accounting, refunds, chargebacks, and MPT checkout remain outside this implementation.
 
 ## 5. Entitlements and fulfillment
 
@@ -114,8 +114,9 @@ No automated refund or entitlement-revocation endpoint should be enabled until t
 
 1. [x] Add catalog product and versioned offer schema, constraints, and scoped read-only active catalog API.
 2. [x] Add scoped order creation with immutable catalog snapshots and idempotency, without claiming payment success.
-3. [x] Add internal provider-neutral payment attempts and verified event inbox; provider adapter and public payment API remain pending.
-4. Integrate MPT checkout using the existing reservation lifecycle and BRL checkout through a separately reviewed provider adapter.
+3. [x] Add internal provider-neutral payment attempts and verified event inbox.
+4. [x] Add Z.PAY Pix charge creation, retry-safe provider idempotency, and signed webhook processing.
+5. Integrate MPT checkout using the existing reservation lifecycle and BRL checkout through a separately reviewed provider adapter.
 5. Add idempotent fulfillment jobs and entitlement records.
 6. Add refund/dispute workflows only after product-specific revocation and accounting policies are approved.
 
