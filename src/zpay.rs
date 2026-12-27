@@ -109,8 +109,18 @@ impl ZPayClient {
         let parsed = Url::parse(&base_url).map_err(|_| ZPayError::InvalidBaseUrl)?;
         let local_http = parsed.scheme() == "http"
             && matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "::1"));
+        let official_host = matches!(
+            parsed.host_str(),
+            Some("zpaysolution.com" | "zpayapi.app")
+        );
+        let api_path = matches!(
+            parsed.path().trim_end_matches('/'),
+            "/api/v1" | "/api/v1/sandbox" | "/api/v2" | "/api/v2/sandbox"
+        );
         if (parsed.scheme() != "https" && !local_http)
-            || parsed.host_str().is_none()
+            || (parsed.scheme() == "https" && !official_host)
+            || (local_http && !api_path)
+            || (official_host && !api_path)
             || !parsed.username().is_empty()
             || parsed.password().is_some()
             || parsed.query().is_some()
@@ -374,7 +384,7 @@ mod tests {
         let production = ZPayClient::new(
             "client-id".to_owned(),
             "client-secret".to_owned(),
-            "https://payments.example.test/api/v1".to_owned(),
+            "https://zpaysolution.com/api/v1".to_owned(),
             None,
         )
         .expect("build production Z.PAY client");
@@ -388,7 +398,7 @@ mod tests {
             ZPayClient::new(
                 "client-id".to_owned(),
                 "client-secret".to_owned(),
-                "https://payments.example.test/api/v1/sandbox".to_owned(),
+                "https://zpaysolution.com/api/v1/sandbox".to_owned(),
                 None,
             ),
             Err(ZPayError::MissingWebhookUrl)
