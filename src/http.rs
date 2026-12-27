@@ -515,7 +515,7 @@ async fn create_order_pix(
     if !(200..=200_000).contains(&order_amount) {
         return Err(api_error(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "zpay_pix_minimum_amount_not_met",
+            "zpay_pix_amount_out_of_range",
         ));
     }
     let description = request
