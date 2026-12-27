@@ -2,7 +2,7 @@ use std::{env, time::Duration};
 
 use hmac::{Hmac, Mac};
 use reqwest::{Client, StatusCode, Url};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use thiserror::Error;
 
@@ -18,7 +18,7 @@ pub struct ZPayClient {
     client_secret: reqwest::header::HeaderValue,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ZPayPayment {
     pub payment_id: String,
     pub status: String,
@@ -265,7 +265,7 @@ fn hex_nibble(value: u8) -> Option<u8> {
     }
 }
 
-fn parse_brl_amount_cents(value: &serde_json::Number) -> Result<i64, ZPayError> {
+pub fn parse_brl_amount_cents(value: &serde_json::Number) -> Result<i64, ZPayError> {
     let decimal = value.to_string();
     let (whole, fraction) = decimal.split_once('.').unwrap_or((&decimal, "0"));
     if whole.is_empty()
