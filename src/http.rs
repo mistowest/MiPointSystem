@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use crate::catalog::{CatalogError, CatalogProduct, list_published_catalog};
 use crate::history::{TransactionCursor, WalletHistoryError, get_wallet_transaction_history};
+use crate::orders::{CreateOrder, CreateOrderLine, OrderError, create_order};
 use crate::integrations::{
     AuthenticatedIntegration, IntegrationAuthError, IntegrationScope, authenticate_integration,
 };
@@ -64,6 +65,29 @@ struct WalletPurchaseReservationRequest {
     amount: i64,
     description: String,
     idempotency_key: String,
+}
+
+#[derive(Deserialize)]
+struct OrderLineRequest {
+    sku: String,
+    offer_version: i32,
+    quantity: i32,
+}
+
+#[derive(Deserialize)]
+struct OrderCreateRequest {
+    external_user_id: String,
+    idempotency_key: String,
+    lines: Vec<OrderLineRequest>,
+}
+
+#[derive(Serialize)]
+struct OrderResponse {
+    order_reference: String,
+    currency: String,
+    total_amount: String,
+    status: String,
+    replayed: bool,
 }
 
 #[derive(Deserialize)]
@@ -145,6 +169,7 @@ pub fn router(pool: PgPool) -> Router {
     let protected_api = Router::new()
         .route("/integration", get(current_integration))
         .route("/catalog", get(published_catalog))
+        .route("/orders", post(create_commerce_order))
         .route("/wallet", get(current_wallet))
         .route("/wallet/history", get(wallet_history))
         .route("/wallet/purchases", post(create_wallet_purchase))
@@ -267,6 +292,74 @@ async fn published_catalog(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "catalog_unavailable",
             ))
+        }
+    }
+}
+
+async fn create_commerce_order(
+    State(state): State<AppState>,
+    Extension(integration): Extension<AuthenticatedIntegration>,
+    Json(request): Json<OrderCreateRequest>,
+) -> Result<(StatusCode, Json<OrderResponse>), (StatusCode, Json<ApiErrorResponse>)> {
+    if integration.require_scope(IntegrationScope::OrdersCreate).is_err() {
+        return Err(api_error(StatusCode::FORBIDDEN, "insufficient_scope"));
+    }
+    let Some(platform) = integration.platform.as_deref() else {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "integration_platform_not_configured",
+        ));
+    };
+    let identity = match get_wallet_by_identity(&state.db, platform, &request.external_user_id).await {
+        Ok(identity) => identity,
+        Err(WalletQueryError::InvalidExternalUserId) => {
+            return Err(api_error(StatusCode::BAD_REQUEST, "invalid_external_user_id"));
+        }
+        Err(WalletQueryError::WalletNotFound) => {
+            return Err(api_error(StatusCode::NOT_FOUND, "customer_not_found"));
+        }
+        Err(error) => {
+            tracing::error!(%error, "order customer identity lookup failed");
+            return Err(api_error(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable"));
+        }
+    };
+
+    let receipt = create_order(
+        &state.db,
+        CreateOrder {
+            integration_id: integration.integration_id,
+            user_id: identity.user_id,
+            platform: platform.to_owned(),
+            external_user_id: request.external_user_id,
+            idempotency_key: request.idempotency_key,
+            lines: request.lines.into_iter().map(|line| CreateOrderLine {
+                sku: line.sku,
+                offer_version: line.offer_version,
+                quantity: line.quantity,
+            }).collect(),
+        },
+    ).await.map_err(order_api_error)?;
+
+    let status = if receipt.replayed { StatusCode::OK } else { StatusCode::CREATED };
+    Ok((status, Json(OrderResponse {
+        order_reference: receipt.order_reference,
+        currency: receipt.currency,
+        total_amount: receipt.total_amount.to_string(),
+        status: receipt.status,
+        replayed: receipt.replayed,
+    })))
+}
+
+fn order_api_error(error: OrderError) -> (StatusCode, Json<ApiErrorResponse>) {
+    match error {
+        OrderError::InvalidRequest => api_error(StatusCode::BAD_REQUEST, "invalid_order"),
+        OrderError::OfferUnavailable => api_error(StatusCode::CONFLICT, "offer_unavailable"),
+        OrderError::MixedCurrency => api_error(StatusCode::UNPROCESSABLE_ENTITY, "mixed_currency_order"),
+        OrderError::AmountOverflow => api_error(StatusCode::UNPROCESSABLE_ENTITY, "order_total_overflow"),
+        OrderError::IdempotencyConflict => api_error(StatusCode::CONFLICT, "idempotency_conflict"),
+        OrderError::Database(error) => {
+            tracing::error!(%error, "commerce order creation failed");
+            api_error(StatusCode::SERVICE_UNAVAILABLE, "orders_unavailable")
         }
     }
 }
