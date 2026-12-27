@@ -102,9 +102,9 @@ impl ZPayClient {
         if client_id.trim().is_empty() || client_secret.trim().is_empty() {
             return Err(ZPayError::MissingCredentials);
         }
-        let client_id = reqwest::header::HeaderValue::from_str(&client_id)
+        let client_id = reqwest::header::HeaderValue::try_from(client_id.as_str())
             .map_err(|_| ZPayError::InvalidCredentials)?;
-        let client_secret = reqwest::header::HeaderValue::from_str(&client_secret)
+        let client_secret = reqwest::header::HeaderValue::try_from(client_secret.as_str())
             .map_err(|_| ZPayError::InvalidCredentials)?;
 
         let client = Client::builder()
