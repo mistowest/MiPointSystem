@@ -99,7 +99,7 @@ INSERT INTO commerce_orders
     (id, order_reference, integration_id, user_id, platform, external_user_id,
      currency, total_amount, idempotency_scope, idempotency_key, request_hash)
 VALUES
-    ('$commerce_order_id', 'MPT-00000000000040008000000000000070',
+    ('$commerce_order_id', 'ORD-00000000000040008000000000000070',
      '$integration_client_id', '$user_id', 'schema-test', 'schema-user-01',
      'BRL', 2580, 'integration:schema-test', 'order-schema-test',
      digest(convert_to('order-schema-test', 'UTF8'), 'sha256'));
