@@ -1525,7 +1525,11 @@ mod tests {
     use crate::integrations::{CreateIntegration, IntegrationScope, create_integration};
     use crate::mpt_checkout::reconcile_mpt_payment_attempts;
     use crate::orders::{CreateOrder, CreateOrderLine, create_order};
-    use crate::payments::{CreatePaymentAttempt, create_payment_attempt};
+    use crate::payments::{
+        CreatePaymentAttempt, RecordVerifiedPaymentEvent, VerifiedPaymentEventKind,
+        attach_provider_reference, create_payment_attempt, record_verified_payment_event,
+    };
+    use crate::zpay::reconcile_zpay_payment_attempts;
     use crate::transactions::{
         ApplyWalletTransaction, WalletBucket, WalletTransactionDirection, apply_wallet_transaction,
     };
@@ -2641,4 +2645,204 @@ mod tests {
         assert_eq!(worker_attempt_status, "succeeded");
         pool.close().await;
     }
+
+    #[tokio::test]
+    async fn zpay_reconciliation_recovers_missed_webhooks_and_flags_late_success() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let Ok(database_url) = std::env::var("TEST_DATABASE_URL") else {
+            return;
+        };
+        let pool = PgPool::connect(&database_url)
+            .await
+            .expect("connect database");
+        let suffix = Uuid::new_v4().simple().to_string();
+        let platform = format!("zpay-reconcile-{}", &suffix[..8]);
+        let external_user_id = format!("zpay-reconcile-user-{suffix}");
+        let identity = register_verified_identity(&pool, &platform, &external_user_id)
+            .await
+            .expect("register Z.PAY reconciliation customer");
+        let integration = create_integration(
+            &pool,
+            CreateIntegration {
+                name: "Z.PAY reconciliation integration".to_owned(),
+                platform: platform.clone(),
+                scopes: vec![IntegrationScope::PaymentsWrite],
+                expires_at: None,
+            },
+        )
+        .await
+        .expect("create Z.PAY reconciliation integration");
+
+        let mut orders = Vec::new();
+        for index in 0..2 {
+            let sku = format!("ZPAY-RECON-{index}-{}", &suffix[..8].to_ascii_uppercase());
+            sqlx::query(
+                "INSERT INTO catalog_products (sku, name, product_kind, status)
+                 VALUES ($1, 'Z.PAY reconciliation product', 'digital', 'active')",
+            )
+            .bind(&sku)
+            .execute(&pool)
+            .await
+            .expect("create Z.PAY reconciliation product");
+            sqlx::query(
+                "INSERT INTO catalog_offers (product_id, version, currency, amount, status)
+                 SELECT id, 1, 'BRL', 2450, 'published'
+                   FROM catalog_products WHERE sku = $1",
+            )
+            .bind(&sku)
+            .execute(&pool)
+            .await
+            .expect("publish Z.PAY reconciliation offer");
+            let order = create_order(
+                &pool,
+                CreateOrder {
+                    integration_id: integration.integration_id,
+                    user_id: identity.user_id,
+                    platform: platform.clone(),
+                    external_user_id: external_user_id.clone(),
+                    idempotency_key: format!("zpay-reconcile-order-{index}-{suffix}"),
+                    lines: vec![CreateOrderLine {
+                        sku,
+                        offer_version: 1,
+                        quantity: 1,
+                    }],
+                },
+            )
+            .await
+            .expect("create Z.PAY reconciliation order");
+            let attempt = create_payment_attempt(
+                &pool,
+                CreatePaymentAttempt {
+                    order_reference: order.order_reference.clone(),
+                    provider: "zpay_sandbox".to_owned(),
+                    idempotency_key: format!("zpay-reconcile-attempt-{index}-{suffix}"),
+                    request_context: "payer:Reconciliation Test".to_owned(),
+                },
+            )
+            .await
+            .expect("create Z.PAY reconciliation attempt");
+            let provider_reference = if index == 0 {
+                "mock-zpay-paid"
+            } else {
+                "mock-zpay-late"
+            };
+            attach_provider_reference(
+                &pool,
+                attempt.attempt_id,
+                "zpay_sandbox",
+                provider_reference,
+            )
+            .await
+            .expect("attach mock Z.PAY payment reference");
+            if index == 1 {
+                record_verified_payment_event(
+                    &pool,
+                    RecordVerifiedPaymentEvent {
+                        attempt_id: attempt.attempt_id,
+                        provider: "zpay_sandbox".to_owned(),
+                        provider_event_id: format!("mock-failed-{suffix}"),
+                        kind: VerifiedPaymentEventKind::Failed,
+                        currency: "BRL".to_owned(),
+                        amount: 2450,
+                        payload: b"mock-failed-payment".to_vec(),
+                    },
+                )
+                .await
+                .expect("record initial failed payment");
+            }
+            orders.push((order.order_reference, attempt.attempt_id));
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock Z.PAY reconciliation server");
+        let address = listener.local_addr().expect("read mock Z.PAY address");
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut stream, _) = listener
+                    .accept()
+                    .await
+                    .expect("accept Z.PAY reconciliation request");
+                let mut request = Vec::new();
+                let mut chunk = [0_u8; 1024];
+                loop {
+                    let read = stream
+                        .read(&mut chunk)
+                        .await
+                        .expect("read Z.PAY reconciliation request");
+                    assert!(read > 0);
+                    request.extend_from_slice(&chunk[..read]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let request = String::from_utf8_lossy(&request);
+                let path = request.split_whitespace().nth(1).expect("request path");
+                let payment_id = path.rsplit('/').next().expect("payment ID in path");
+                let body = format!(
+                    r#"{{"paymentId":"{payment_id}","status":"paid","amount":24.50}}"#
+                );
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream
+                    .write_all(response.as_bytes())
+                    .await
+                    .expect("write Z.PAY reconciliation response");
+            }
+        });
+
+        let client = ZPayClient::new(
+            "client-id".to_owned(),
+            "client-secret".to_owned(),
+            format!("http://{address}/api/v1/sandbox"),
+            Some("https://shop.example.test/v1/webhooks/zpay".to_owned()),
+        )
+        .expect("build mock Z.PAY client");
+        let reconciled = reconcile_zpay_payment_attempts(&pool, &client, 100)
+            .await
+            .expect("reconcile Z.PAY payments");
+        assert_eq!(reconciled, 2);
+        server.await.expect("mock Z.PAY server completed");
+
+        let first_status: String = sqlx::query_scalar(
+            "SELECT status FROM commerce_orders WHERE order_reference = $1",
+        )
+        .bind(&orders[0].0)
+        .fetch_one(&pool)
+        .await
+        .expect("read reconciled paid order");
+        assert_eq!(first_status, "paid");
+        let first_attempt_status: String = sqlx::query_scalar(
+            "SELECT status FROM commerce_payment_attempts WHERE id = $1",
+        )
+        .bind(orders[0].1)
+        .fetch_one(&pool)
+        .await
+        .expect("read reconciled successful attempt");
+        assert_eq!(first_attempt_status, "succeeded");
+
+        let late_order_status: String = sqlx::query_scalar(
+            "SELECT status FROM commerce_orders WHERE order_reference = $1",
+        )
+        .bind(&orders[1].0)
+        .fetch_one(&pool)
+        .await
+        .expect("read late-success order");
+        assert_eq!(late_order_status, "pending_payment");
+        let late_attempt_status: String = sqlx::query_scalar(
+            "SELECT status FROM commerce_payment_attempts WHERE id = $1",
+        )
+        .bind(orders[1].1)
+        .fetch_one(&pool)
+        .await
+        .expect("read late-success attempt");
+        assert_eq!(late_attempt_status, "manual_review");
+        pool.close().await;
+    }
+
 }
