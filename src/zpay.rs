@@ -73,13 +73,15 @@ impl ZPayClient {
     /// Returns None when no Z.PAY credentials are configured. A partial
     /// credential pair is an error rather than silently disabling payments.
     pub fn from_env() -> Result<Option<Self>, ZPayError> {
-        let client_id = env::var("ZPAY_CLIENT_ID").ok();
-        let client_secret = env::var("ZPAY_CLIENT_SECRET").ok();
+        let client_id = env::var("ZPAY_CLIENT_ID")
+            .ok()
+            .filter(|value| !value.trim().is_empty());
+        let client_secret = env::var("ZPAY_CLIENT_SECRET")
+            .ok()
+            .filter(|value| !value.trim().is_empty());
         match (client_id, client_secret) {
             (None, None) => Ok(None),
-            (Some(client_id), Some(client_secret))
-                if !client_id.trim().is_empty() && !client_secret.trim().is_empty() =>
-            {
+            (Some(client_id), Some(client_secret)) => {
                 let base_url = env::var("ZPAY_BASE_URL")
                     .unwrap_or_else(|_| "https://zpaysolution.com/api/v1".to_owned());
                 Self::new(client_id, client_secret, base_url).map(Some)
@@ -96,7 +98,13 @@ impl ZPayClient {
         let parsed = Url::parse(&base_url).map_err(|_| ZPayError::InvalidBaseUrl)?;
         let local_http = parsed.scheme() == "http"
             && matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "::1"));
-        if (parsed.scheme() != "https" && !local_http) || parsed.host_str().is_none() {
+        if (parsed.scheme() != "https" && !local_http)
+            || parsed.host_str().is_none()
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
             return Err(ZPayError::InvalidBaseUrl);
         }
         if client_id.trim().is_empty() || client_secret.trim().is_empty() {
@@ -227,6 +235,9 @@ pub fn verify_webhook_signature(
     raw_body: &[u8],
     now_unix_seconds: i64,
 ) -> Result<(), WebhookVerificationError> {
+    if timestamp.is_empty() || !timestamp.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(WebhookVerificationError::InvalidTimestamp);
+    }
     let timestamp_value = timestamp
         .parse::<i64>()
         .map_err(|_| WebhookVerificationError::InvalidTimestamp)?;
