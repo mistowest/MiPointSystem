@@ -688,6 +688,36 @@ mod tests {
             Err(PaymentError::IdempotencyConflict)
         ));
 
+        let amount_mismatch = record_verified_payment_event(
+            &pool,
+            RecordVerifiedPaymentEvent {
+                attempt_id: first.attempt_id,
+                provider: "zpay".to_owned(),
+                provider_event_id: format!("evt-wrong-amount-{suffix}"),
+                kind: VerifiedPaymentEventKind::Succeeded,
+                currency: "BRL".to_owned(),
+                amount: 2449,
+                payload: b"wrong amount".to_vec(),
+            },
+        )
+        .await;
+        assert!(matches!(amount_mismatch, Err(PaymentError::AmountMismatch)));
+
+        let currency_mismatch = record_verified_payment_event(
+            &pool,
+            RecordVerifiedPaymentEvent {
+                attempt_id: first.attempt_id,
+                provider: "zpay".to_owned(),
+                provider_event_id: format!("evt-wrong-currency-{suffix}"),
+                kind: VerifiedPaymentEventKind::Succeeded,
+                currency: "MPT".to_owned(),
+                amount: 2450,
+                payload: b"wrong currency".to_vec(),
+            },
+        )
+        .await;
+        assert!(matches!(currency_mismatch, Err(PaymentError::CurrencyMismatch)));
+
         let event = RecordVerifiedPaymentEvent {
             attempt_id: first.attempt_id,
             provider: "zpay".to_owned(),
