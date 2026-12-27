@@ -1,0 +1,460 @@
+use sqlx::{FromRow, PgPool};
+use thiserror::Error;
+use uuid::Uuid;
+
+/// Create a provider-neutral payment attempt for a pending order.
+///
+/// This is an internal service primitive. A public payment endpoint must not
+/// expose provider selection until a configured adapter can create the remote
+/// payment and return its authoritative instructions.
+#[derive(Debug, Clone)]
+pub struct CreatePaymentAttempt {
+    pub order_reference: String,
+    pub provider: String,
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaymentAttemptReceipt {
+    pub attempt_id: Uuid,
+    pub order_reference: String,
+    pub provider: String,
+    pub currency: String,
+    pub amount: i64,
+    pub status: String,
+    pub replayed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifiedPaymentEventKind {
+    Processing,
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+impl VerifiedPaymentEventKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Processing => "payment.processing",
+            Self::Succeeded => "payment.succeeded",
+            Self::Failed => "payment.failed",
+            Self::Cancelled => "payment.cancelled",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RecordVerifiedPaymentEvent {
+    pub attempt_id: Uuid,
+    pub provider: String,
+    pub provider_event_id: String,
+    pub kind: VerifiedPaymentEventKind,
+    /// Raw provider payload is hashed in PostgreSQL and never persisted/logged.
+    pub payload: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaymentEventReceipt {
+    pub attempt_id: Uuid,
+    pub status: String,
+    pub disposition: String,
+    pub replayed: bool,
+}
+
+#[derive(Debug, Error)]
+pub enum PaymentError {
+    #[error("payment request is invalid")]
+    InvalidRequest,
+    #[error("order does not exist")]
+    OrderNotFound,
+    #[error("order is not awaiting payment")]
+    OrderNotPayable,
+    #[error("payment attempt does not exist")]
+    AttemptNotFound,
+    #[error("payment provider does not match the attempt")]
+    ProviderMismatch,
+    #[error("idempotency key was already used with a different request")]
+    IdempotencyConflict,
+    #[error("provider event identifier was reused with a different payload")]
+    EventConflict,
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+}
+
+#[derive(FromRow)]
+struct OrderRow {
+    id: Uuid,
+    currency: String,
+    total_amount: i64,
+    status: String,
+}
+
+#[derive(FromRow)]
+struct ExistingAttemptRow {
+    id: Uuid,
+    provider: String,
+    currency: String,
+    amount: i64,
+    status: String,
+    request_hash: Vec<u8>,
+}
+
+#[derive(FromRow)]
+struct AttemptStateRow {
+    order_id: Uuid,
+    provider: String,
+    status: String,
+    order_status: String,
+}
+
+#[derive(FromRow)]
+struct ExistingEventRow {
+    payload_hash: Vec<u8>,
+}
+
+/// Creates an attempt using the immutable currency and amount of its order.
+///
+/// Only one pending/processing attempt may exist for an order. Replays with
+/// the same idempotency key return the original attempt; conflicting payloads
+/// are rejected.
+pub async fn create_payment_attempt(
+    pool: &PgPool,
+    request: CreatePaymentAttempt,
+) -> Result<PaymentAttemptReceipt, PaymentError> {
+    validate_attempt_request(&request)?;
+    let mut tx = pool.begin().await?;
+
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!(
+            "payment-attempt:{}:{}",
+            request.order_reference, request.idempotency_key
+        ))
+        .execute(&mut *tx)
+        .await?;
+
+    let order = sqlx::query_as::<_, OrderRow>(
+        "SELECT id, currency, total_amount, status
+           FROM commerce_orders
+          WHERE order_reference = $1
+          FOR UPDATE",
+    )
+    .bind(&request.order_reference)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(PaymentError::OrderNotFound)?;
+
+    let idempotency_scope = format!("order:{}", order.id);
+    let canonical_request = format!(
+        "order:{}:provider:{}",
+        request.order_reference.len(),
+        request.order_reference
+    ) + &format!(":provider:{}:{}", request.provider.len(), request.provider);
+    let request_hash: Vec<u8> =
+        sqlx::query_scalar("SELECT digest(convert_to($1, 'UTF8'), 'sha256')")
+            .bind(&canonical_request)
+            .fetch_one(&mut *tx)
+            .await?;
+
+    let existing = sqlx::query_as::<_, ExistingAttemptRow>(
+        "SELECT id, provider, currency, amount, status, request_hash
+           FROM commerce_payment_attempts
+          WHERE idempotency_scope = $1 AND idempotency_key = $2",
+    )
+    .bind(&idempotency_scope)
+    .bind(&request.idempotency_key)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    if let Some(existing) = existing {
+        if existing.request_hash != request_hash || existing.provider != request.provider {
+            return Err(PaymentError::IdempotencyConflict);
+        }
+        tx.commit().await?;
+        return Ok(PaymentAttemptReceipt {
+            attempt_id: existing.id,
+            order_reference: request.order_reference,
+            provider: existing.provider,
+            currency: existing.currency,
+            amount: existing.amount,
+            status: existing.status,
+            replayed: true,
+        });
+    }
+
+    if order.status != "pending_payment" {
+        return Err(PaymentError::OrderNotPayable);
+    }
+
+    let attempt = sqlx::query_as::<_, ExistingAttemptRow>(
+        "INSERT INTO commerce_payment_attempts
+            (order_id, provider, currency, amount, idempotency_scope,
+             idempotency_key, request_hash)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         RETURNING id, provider, currency, amount, status, request_hash",
+    )
+    .bind(order.id)
+    .bind(&request.provider)
+    .bind(&order.currency)
+    .bind(order.total_amount)
+    .bind(&idempotency_scope)
+    .bind(&request.idempotency_key)
+    .bind(request_hash)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(PaymentAttemptReceipt {
+        attempt_id: attempt.id,
+        order_reference: request.order_reference,
+        provider: attempt.provider,
+        currency: attempt.currency,
+        amount: attempt.amount,
+        status: attempt.status,
+        replayed: false,
+    })
+}
+
+/// Records an event only after a provider adapter has verified its signature
+/// and authoritative payment status. The raw payload is hashed, never stored.
+///
+/// Provider event IDs are globally deduplicated per provider. A late success
+/// after failure/cancellation is retained as manual_review and never silently
+/// changes a cancelled or otherwise closed order to paid.
+pub async fn record_verified_payment_event(
+    pool: &PgPool,
+    request: RecordVerifiedPaymentEvent,
+) -> Result<PaymentEventReceipt, PaymentError> {
+    validate_event_request(&request)?;
+    let mut tx = pool.begin().await?;
+
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!(
+            "payment-event:{}:{}",
+            request.provider, request.provider_event_id
+        ))
+        .execute(&mut *tx)
+        .await?;
+
+    let payload_hash: Vec<u8> =
+        sqlx::query_scalar("SELECT digest($1, 'sha256')")
+            .bind(&request.payload)
+            .fetch_one(&mut *tx)
+            .await?;
+
+    let existing = sqlx::query_as::<_, ExistingEventRow>(
+        "SELECT payload_hash
+           FROM commerce_payment_events
+          WHERE provider = $1 AND provider_event_id = $2",
+    )
+    .bind(&request.provider)
+    .bind(&request.provider_event_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    if let Some(existing) = existing {
+        if existing.payload_hash != payload_hash {
+            return Err(PaymentError::EventConflict);
+        }
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM commerce_payment_attempts WHERE id = $1")
+                .bind(request.attempt_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        tx.commit().await?;
+        return Ok(PaymentEventReceipt {
+            attempt_id: request.attempt_id,
+            status,
+            disposition: "duplicate_state".to_owned(),
+            replayed: true,
+        });
+    }
+
+    let attempt = sqlx::query_as::<_, AttemptStateRow>(
+        "SELECT attempt.order_id, attempt.provider, attempt.status,
+                orders.status AS order_status
+           FROM commerce_payment_attempts AS attempt
+           JOIN commerce_orders AS orders ON orders.id = attempt.order_id
+          WHERE attempt.id = $1
+          FOR UPDATE OF attempt, orders",
+    )
+    .bind(request.attempt_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(PaymentError::AttemptNotFound)?;
+
+    if attempt.provider != request.provider {
+        return Err(PaymentError::ProviderMismatch);
+    }
+
+    let mut next_status = attempt.status.clone();
+    let mut disposition = "duplicate_state";
+    match request.kind {
+        VerifiedPaymentEventKind::Processing => {
+            if attempt.status == "pending" {
+                next_status = "processing".to_owned();
+                disposition = "applied";
+            }
+        }
+        VerifiedPaymentEventKind::Succeeded => {
+            if matches!(attempt.status.as_str(), "pending" | "processing")
+                && attempt.order_status == "pending_payment"
+            {
+                next_status = "succeeded".to_owned();
+                disposition = "applied";
+            } else if matches!(attempt.status.as_str(), "failed" | "cancelled")
+                || attempt.order_status != "pending_payment"
+            {
+                next_status = "manual_review".to_owned();
+                disposition = "manual_review";
+            }
+        }
+        VerifiedPaymentEventKind::Failed | VerifiedPaymentEventKind::Cancelled => {
+            if matches!(attempt.status.as_str(), "pending" | "processing") {
+                next_status = if request.kind == VerifiedPaymentEventKind::Failed {
+                    "failed".to_owned()
+                } else {
+                    "cancelled".to_owned()
+                };
+                disposition = "applied";
+            } else if attempt.status == "succeeded" {
+                next_status = "manual_review".to_owned();
+                disposition = "manual_review";
+            }
+        }
+    }
+
+    if next_status != attempt.status {
+        sqlx::query(
+            "UPDATE commerce_payment_attempts
+                SET status = $2,
+                    succeeded_at = CASE WHEN $2 = 'succeeded' THEN now() ELSE succeeded_at END,
+                    updated_at = now()
+              WHERE id = $1",
+        )
+        .bind(request.attempt_id)
+        .bind(&next_status)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    if next_status == "succeeded" && attempt.status != "succeeded" {
+        let updated = sqlx::query(
+            "UPDATE commerce_orders
+                SET status = 'paid', updated_at = now()
+              WHERE id = $1 AND status = 'pending_payment'",
+        )
+        .bind(attempt.order_id)
+        .execute(&mut *tx)
+        .await?;
+        if updated.rows_affected() != 1 {
+            sqlx::query(
+                "UPDATE commerce_payment_attempts
+                    SET status = 'manual_review', updated_at = now()
+                  WHERE id = $1",
+            )
+            .bind(request.attempt_id)
+            .execute(&mut *tx)
+            .await?;
+            next_status = "manual_review".to_owned();
+            disposition = "manual_review";
+        }
+    }
+
+    sqlx::query(
+        "INSERT INTO commerce_payment_events
+            (attempt_id, provider, provider_event_id, event_type, payload_hash, disposition)
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(request.attempt_id)
+    .bind(&request.provider)
+    .bind(&request.provider_event_id)
+    .bind(request.kind.as_str())
+    .bind(payload_hash)
+    .bind(disposition)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(PaymentEventReceipt {
+        attempt_id: request.attempt_id,
+        status: next_status,
+        disposition: disposition.to_owned(),
+        replayed: false,
+    })
+}
+
+fn validate_attempt_request(request: &CreatePaymentAttempt) -> Result<(), PaymentError> {
+    if request.order_reference.len() != 36
+        || !request.order_reference.starts_with("ORD-")
+        || !request.order_reference[4..]
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_lowercase())
+        || !(2..=32).contains(&request.provider.len())
+        || !request
+            .provider
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_".contains(&byte))
+        || request.idempotency_key.trim().is_empty()
+        || request.idempotency_key.len() > 128
+        || request.idempotency_key.chars().any(char::is_whitespace)
+    {
+        return Err(PaymentError::InvalidRequest);
+    }
+    Ok(())
+}
+
+fn validate_event_request(request: &RecordVerifiedPaymentEvent) -> Result<(), PaymentError> {
+    if !(2..=32).contains(&request.provider.len())
+        || !request
+            .provider
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_".contains(&byte))
+        || request.provider_event_id.trim().is_empty()
+        || request.provider_event_id.len() > 200
+        || request.provider_event_id.chars().any(char::is_whitespace)
+        || request.payload.is_empty()
+        || request.payload.len() > 1_048_576
+    {
+        return Err(PaymentError::InvalidRequest);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_provider_identifiers_and_event_payloads() {
+        let request = CreatePaymentAttempt {
+            order_reference: "ORD-00000000000040008000000000000070".to_owned(),
+            provider: "zpay".to_owned(),
+            idempotency_key: "attempt-001".to_owned(),
+        };
+        assert!(validate_attempt_request(&request).is_ok());
+
+        let mut invalid = request;
+        invalid.provider = "ZPAY".to_owned();
+        assert!(matches!(
+            validate_attempt_request(&invalid),
+            Err(PaymentError::InvalidRequest)
+        ));
+
+        let event = RecordVerifiedPaymentEvent {
+            attempt_id: Uuid::new_v4(),
+            provider: "zpay".to_owned(),
+            provider_event_id: "evt-001".to_owned(),
+            kind: VerifiedPaymentEventKind::Succeeded,
+            payload: b"verified provider payload".to_vec(),
+        };
+        assert!(validate_event_request(&event).is_ok());
+
+        let mut invalid_event = event;
+        invalid_event.payload.clear();
+        assert!(matches!(
+            validate_event_request(&invalid_event),
+            Err(PaymentError::InvalidRequest)
+        ));
+    }
+}
