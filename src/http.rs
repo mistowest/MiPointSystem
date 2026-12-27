@@ -99,6 +99,8 @@ struct OrderResponse {
     replayed: bool,
 }
 
+type OrderLineRow = (i16, String, String, String, i32, i32, i64, i64);
+
 #[derive(Serialize)]
 struct OrderLineResponse {
     line_number: i16,
@@ -530,7 +532,7 @@ async fn get_commerce_order(
         return Err(api_error(StatusCode::NOT_FOUND, "order_not_found"));
     };
 
-    let line_rows: Vec<(i16, String, String, String, i32, i32, i64, i64)> = sqlx::query_as(
+    let line_rows: Vec<OrderLineRow> = sqlx::query_as(
         "SELECT line_number, sku_snapshot, product_name_snapshot,
                 product_kind_snapshot, offer_version_snapshot, quantity,
                 unit_amount, line_total
@@ -2056,12 +2058,7 @@ mod tests {
         mac.update(timestamp.as_bytes());
         mac.update(b".");
         mac.update(body.as_bytes());
-        let signature = mac
-            .finalize()
-            .into_bytes()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
+        let signature = crate::zpay::encode_hex(&mac.finalize().into_bytes());
         let mut headers = HeaderMap::new();
         headers.insert("x-zpay-sandbox", "1".parse().unwrap());
         headers.insert("x-zpay-timestamp", timestamp.parse().unwrap());
