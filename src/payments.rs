@@ -620,6 +620,18 @@ mod tests {
         assert_eq!(first.currency, "BRL");
         assert_eq!(first.status, "pending");
         assert!(!first.replayed);
+        assert!(matches!(
+            create_payment_attempt(
+                &pool,
+                CreatePaymentAttempt {
+                    order_reference: order_reference.clone(),
+                    provider: "zpay".to_owned(),
+                    idempotency_key: format!("second-attempt-{suffix}"),
+                },
+            )
+            .await,
+            Err(PaymentError::OrderNotPayable)
+        ));
         attach_provider_reference(
             &pool,
             first.attempt_id,
@@ -690,6 +702,18 @@ mod tests {
         conflicting_event.payload = b"different payload".to_vec();
         assert!(matches!(
             record_verified_payment_event(&pool, conflicting_event).await,
+            Err(PaymentError::EventConflict)
+        ));
+        let mut conflicting_kind = RecordVerifiedPaymentEvent {
+            attempt_id: first.attempt_id,
+            provider: "zpay".to_owned(),
+            provider_event_id: format!("evt-success-{suffix}"),
+            kind: VerifiedPaymentEventKind::Failed,
+            payload: format!("verified-success-{suffix}").into_bytes(),
+        };
+        conflicting_kind.payload = format!("verified-success-{suffix}").into_bytes();
+        assert!(matches!(
+            record_verified_payment_event(&pool, conflicting_kind).await,
             Err(PaymentError::EventConflict)
         ));
 
