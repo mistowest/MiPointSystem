@@ -371,13 +371,15 @@ mod tests {
             ),
             Err(ZPayError::InvalidBaseUrl)
         ));
-        assert!(ZPayClient::new(
+        let production = ZPayClient::new(
             "client-id".to_owned(),
             "client-secret".to_owned(),
             "https://payments.example.test/api/v1".to_owned(),
             None,
         )
-        .is_ok());
+        .expect("build production Z.PAY client");
+        assert!(!production.is_sandbox());
+        assert_eq!(production.provider_key(), "zpay");
     }
 
     #[test]
@@ -484,11 +486,12 @@ mod tests {
                 .expect("request headers");
             let headers = String::from_utf8_lossy(&request[..header_end]);
             let body = String::from_utf8_lossy(&request[header_end + 4..header_end + 4 + expected_length]);
-            assert!(headers.starts_with("POST /api/v1/payments HTTP/1.1"));
+            assert!(headers.starts_with("POST /api/v1/sandbox/payments HTTP/1.1"));
             assert!(headers.to_ascii_lowercase().contains("client-id: client-id"));
             assert!(headers.to_ascii_lowercase().contains("client-secret: client-secret"));
             assert!(body.contains(r#""amount":24.50"#));
             assert!(body.contains(r#""idempotencyKey":"mpt-stable-attempt""#));
+            assert!(body.contains(r#""webhookUrl":"https://shop.example.test/v1/webhooks/zpay""#));
 
             let response_body = r#"{"paymentId":"pay-123","status":"pending","copyPaste":"pix-copy-paste","qrCodeBase64":"YWJj","amount":24.5}"#;
             let response = format!(
@@ -505,8 +508,8 @@ mod tests {
         let client = ZPayClient::new(
             "client-id".to_owned(),
             "client-secret".to_owned(),
-            format!("http://{address}/api/v1"),
-            None,
+            format!("http://{address}/api/v1/sandbox"),
+            Some("https://shop.example.test/v1/webhooks/zpay".to_owned()),
         )
         .expect("build mock Z.PAY client");
         let payment = client
