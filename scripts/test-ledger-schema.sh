@@ -17,6 +17,7 @@ psql_cmd=(psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1)
 "${psql_cmd[@]}" -f "$root/migrations/0009_catalog_foundation.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0010_commerce_orders.sql"
 "${psql_cmd[@]}" -f "$root/migrations/0011_commerce_payments.sql"
+"${psql_cmd[@]}" -f "$root/migrations/0012_order_read_scope.sql"
 
 user_id="00000000-0000-4000-8000-000000000001"
 wallet_id="00000000-0000-4000-8000-000000000002"
@@ -51,7 +52,7 @@ VALUES (
     '$integration_key_id',
     '$integration_client_id',
     digest(convert_to('schema-test-token', 'UTF8'), 'sha256'),
-    ARRAY['identity:read']::text[]
+    ARRAY['identity:read', 'orders:read']::text[]
 );
 INSERT INTO ledger_accounts (id, code, name, account_type, owner_wallet_id, bucket)
 VALUES
