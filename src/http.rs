@@ -1036,6 +1036,4 @@ mod tests {
         assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
         pool.close().await;
     }
-
-
 }
