@@ -365,6 +365,14 @@ UPDATE commerce_payment_attempts
  WHERE id = '$payment_attempt_id';
 "
 
+expect_failure "insert payment event with mismatched provider" -c "
+INSERT INTO commerce_payment_events
+    (attempt_id, provider, provider_event_id, event_type, payload_hash, disposition)
+VALUES
+    ('$payment_attempt_id', 'other-provider', 'event-wrong-provider',
+     'payment.processing', digest(convert_to('wrong-provider', 'UTF8'), 'sha256'), 'applied');
+"
+
 expect_failure "update immutable payment event" -c "
 UPDATE commerce_payment_events SET event_type = 'payment.succeeded' WHERE id = '$payment_event_id';
 "
