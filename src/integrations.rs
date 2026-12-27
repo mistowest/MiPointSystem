@@ -344,6 +344,7 @@ fn parse_scope(value: &str) -> Result<IntegrationScope, IntegrationAuthError> {
         "payments:write" => Ok(IntegrationScope::PaymentsWrite),
         "catalog:read" => Ok(IntegrationScope::CatalogRead),
         "orders:create" => Ok(IntegrationScope::OrdersCreate),
+        "orders:read" => Ok(IntegrationScope::OrdersRead),
         _ => Err(IntegrationAuthError::InvalidScopes),
     }
 }
