@@ -66,7 +66,7 @@ Commerce must not treat a browser redirect, client callback, or unverified webho
 - MPT payments use the Core wallet purchase operation or reservation lifecycle. A completed reservation is the debit confirmation; a pending reservation is not payment.
 - Payment attempts have provider-neutral IDs and idempotency keys, with provider-specific identifiers stored separately. The internal foundation snapshots the order currency/amount, persists a stable provider idempotency key before any outbound request, allows one active attempt per order, and protects provider references from replacement.
 - Provider events are append-only, deduplicated by provider event ID, payload-hashed (raw payloads are not retained), and processed idempotently. The Z.PAY webhook verifies the timestamped HMAC-SHA256 signature over the exact raw body before calling the internal verified-event service.
-- Late success after a failed/cancelled attempt or a closed order is recorded for manual review; it must not silently mark the order paid. Z.PAY Pix checkout is exposed only through the authenticated payments:write route; the webhook is public but signature-verified and body-size limited.
+- Late success after a failed/cancelled attempt or a closed order is recorded for manual review; it must not silently mark the order paid. Z.PAY Pix checkout is exposed only through the authenticated payments:write route; order status and payment attempts are readable only with orders:read and the same integration/platform binding. The webhook is public but signature-verified and body-size limited.
 - Payment amount and currency must match the immutable order total exactly before the order can become paid.
 - Provider credentials are deployment secrets and must never be stored in catalog/order rows or logs.
 
@@ -115,7 +115,7 @@ No automated refund or entitlement-revocation endpoint should be enabled until t
 1. [x] Add catalog product and versioned offer schema, constraints, and scoped read-only active catalog API.
 2. [x] Add scoped order creation with immutable catalog snapshots and idempotency, without claiming payment success.
 3. [x] Add internal provider-neutral payment attempts and verified event inbox.
-4. [x] Add Z.PAY Pix charge creation, retry-safe provider idempotency, and signed webhook processing.
+4. [x] Add Z.PAY Pix charge creation, retry-safe provider idempotency, signed webhook processing, and scoped order status reads.
 5. Integrate MPT checkout using the existing wallet reservation lifecycle; do not treat a Z.PAY Pix payment as an MPT wallet credit.
 6. Add idempotent fulfillment jobs and entitlement records.
 7. Add refund/dispute workflows only after product-specific revocation and accounting policies are approved.
