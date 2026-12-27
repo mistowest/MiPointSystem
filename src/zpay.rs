@@ -366,6 +366,7 @@ mod tests {
                 "client-id".to_owned(),
                 "client-secret".to_owned(),
                 "http://payments.example.test/api/v1".to_owned(),
+                None,
             ),
             Err(ZPayError::InvalidBaseUrl)
         ));
@@ -373,8 +374,31 @@ mod tests {
             "client-id".to_owned(),
             "client-secret".to_owned(),
             "https://payments.example.test/api/v1".to_owned(),
+            None,
         )
         .is_ok());
+    }
+
+    #[test]
+    fn sandbox_requires_https_webhook_and_uses_separate_provider_key() {
+        assert!(matches!(
+            ZPayClient::new(
+                "client-id".to_owned(),
+                "client-secret".to_owned(),
+                "https://payments.example.test/api/v1/sandbox".to_owned(),
+                None,
+            ),
+            Err(ZPayError::MissingWebhookUrl)
+        ));
+        let client = ZPayClient::new(
+            "client-id".to_owned(),
+            "client-secret".to_owned(),
+            "https://payments.example.test/api/v1/sandbox".to_owned(),
+            Some("https://shop.example.test/v1/webhooks/zpay".to_owned()),
+        )
+        .expect("build sandbox Z.PAY client");
+        assert!(client.is_sandbox());
+        assert_eq!(client.provider_key(), "zpay_sandbox");
     }
 
     #[test]
@@ -481,6 +505,7 @@ mod tests {
             "client-id".to_owned(),
             "client-secret".to_owned(),
             format!("http://{address}/api/v1"),
+            None,
         )
         .expect("build mock Z.PAY client");
         let payment = client
