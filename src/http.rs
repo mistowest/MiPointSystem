@@ -102,7 +102,7 @@ struct OrderResponse {
 #[derive(Deserialize)]
 struct OrderPixRequest {
     payer_name: String,
-    description: String,
+    description: Option<String>,
     idempotency_key: String,
 }
 
@@ -512,16 +512,19 @@ async fn create_order_pix(
             "zpay_pix_requires_brl_order",
         ));
     }
-    if order_amount < 200 {
+    if !(200..=200_000).contains(&order_amount) {
         return Err(api_error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "zpay_pix_minimum_amount_not_met",
         ));
     }
+    let description = request
+        .description
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| format!("Pedido {order_reference}"));
     if request.payer_name.trim().is_empty()
         || request.payer_name.len() > 120
-        || request.description.trim().is_empty()
-        || request.description.len() > 200
+        || description.len() > 200
     {
         return Err(api_error(StatusCode::BAD_REQUEST, "invalid_pix_request"));
     }
@@ -536,8 +539,8 @@ async fn create_order_pix(
                 "payer_name:{}:{}:description:{}:{}",
                 request.payer_name.len(),
                 request.payer_name,
-                request.description.len(),
-                request.description
+                description.len(),
+                description
             ),
         },
     )
@@ -552,7 +555,7 @@ async fn create_order_pix(
         zpay.create_pix(
             attempt.amount,
             &request.payer_name,
-            &request.description,
+            &description,
             &attempt.provider_idempotency_key,
         )
         .await
