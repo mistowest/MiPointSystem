@@ -49,6 +49,8 @@ pub enum MptCheckoutError {
     #[error("wallet reservation has expired; use a new idempotency key")]
     ReservationExpired,
     #[error(transparent)]
+    Database(#[from] sqlx::Error),
+    #[error(transparent)]
     Payment(#[from] PaymentError),
     #[error(transparent)]
     Reservation(#[from] PurchaseReservationError),
