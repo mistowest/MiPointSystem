@@ -128,6 +128,9 @@ VALUES
      'payment.processing', digest(convert_to('event-schema-01', 'UTF8'), 'sha256'), 'applied');
 UPDATE commerce_payment_attempts SET status = 'processing'
 WHERE id = '$payment_attempt_id';
+UPDATE commerce_payment_attempts
+   SET provider_reference = 'schema-provider-payment-01'
+ WHERE id = '$payment_attempt_id';
 COMMIT;
 
 -- Fund a 100 MPT allocation and consume 40 MPT through a reward grant.
@@ -344,6 +347,12 @@ UPDATE commerce_payment_attempts SET amount = 1 WHERE id = '$payment_attempt_id'
 
 expect_failure "invalid payment attempt state regression" -c "
 UPDATE commerce_payment_attempts SET status = 'pending' WHERE id = '$payment_attempt_id';
+"
+
+expect_failure "replace immutable payment provider reference" -c "
+UPDATE commerce_payment_attempts
+   SET provider_reference = 'schema-provider-payment-02'
+ WHERE id = '$payment_attempt_id';
 "
 
 expect_failure "update immutable payment event" -c "
