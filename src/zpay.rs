@@ -420,7 +420,7 @@ mod tests {
         let client = ZPayClient::new(
             "client-id".to_owned(),
             "client-secret".to_owned(),
-            "https://payments.example.test/api/v1/sandbox".to_owned(),
+            "https://zpaysolution.com/api/v1/sandbox".to_owned(),
             Some("https://shop.example.test/v1/webhooks/zpay".to_owned()),
         )
         .expect("build sandbox Z.PAY client");
