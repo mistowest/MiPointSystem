@@ -29,7 +29,24 @@ Requires `fulfillment:write`.
 }
 ```
 
-The response is an array of leased tasks. Each task includes its stable `task_id`, order reference, integration/customer context, attempt count, and lease expiry. Batch size is limited to 1–100 and leases to 15–3600 seconds. Use a unique worker ID for each concurrently running worker process. Expired leases can be reclaimed by another worker.
+The response is an array of leased tasks. Each task includes its stable `task_id`, order reference, integration/customer context, attempt count, and lease expiry. Internal database UUIDs (`order_id`, `integration_id`, and `user_id`) are never serialized.
+
+Example response:
+
+```json
+[
+  {
+    "task_id": "2a2b9d9a-6e87-4a5c-8e31-9d2f1c2a7f10",
+    "order_reference": "MPT-ORDER-001",
+    "platform": "discord",
+    "external_user_id": "customer-001",
+    "attempt_count": 1,
+    "locked_until": "2026-12-27T12:01:00Z"
+  }
+]
+```
+
+Batch size is limited to 1–100 and leases to 15–3600 seconds. Use a unique worker ID for each concurrently running worker process. Expired leases can be reclaimed by another worker.
 
 ## Load immutable order snapshot
 
@@ -37,7 +54,27 @@ The response is an array of leased tasks. Each task includes its stable `task_id
 
 Requires `fulfillment:read`.
 
-Returns the order currency, total, and immutable line snapshots. The request succeeds only for the integration and worker that currently own the active lease. The database read holds a row-level share lock on the task until the snapshot transaction finishes, preventing concurrent lease reclamation during the read.
+Returns the order currency, total, and immutable line snapshots:
+
+```json
+{
+  "task_id": "2a2b9d9a-6e87-4a5c-8e31-9d2f1c2a7f10",
+  "order_reference": "MPT-ORDER-001",
+  "currency": "BRL",
+  "total_amount": 3980,
+  "lines": [
+    {
+      "line_number": 1,
+      "sku": "DIGITAL-ITEM",
+      "product_name": "Digital item",
+      "product_kind": "digital",
+      "quantity": 2
+    }
+  ]
+}
+```
+
+The request succeeds only for the integration and worker that currently own the active lease. The database read holds a row-level share lock on the task until the snapshot transaction finishes, preventing concurrent lease reclamation during the read.
 
 ## Retry a task
 
