@@ -617,11 +617,11 @@ async fn zpay_webhook(
         .get("x-zpay-signature")
         .and_then(|value| value.to_str().ok())
         .ok_or(StatusCode::UNAUTHORIZED)?;
-    let signature_algorithm = headers
+    if headers
         .get("x-zpay-signature-alg")
         .and_then(|value| value.to_str().ok())
-        .ok_or(StatusCode::UNAUTHORIZED)?;
-    if !signature_algorithm.eq_ignore_ascii_case("sha256") {
+        .is_some_and(|algorithm| !algorithm.eq_ignore_ascii_case("sha256"))
+    {
         return Err(StatusCode::UNAUTHORIZED);
     }
     verify_webhook_signature(secret, timestamp, signature, &body, Utc::now().timestamp())
