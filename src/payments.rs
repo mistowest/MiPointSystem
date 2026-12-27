@@ -826,6 +826,12 @@ mod tests {
                 ..first.clone()
             }
         );
+        let mut conflicting_context = request.clone();
+        conflicting_context.request_context = "different-payer-context".to_owned();
+        assert!(matches!(
+            create_payment_attempt(&pool, conflicting_context).await,
+            Err(PaymentError::IdempotencyConflict)
+        ));
         let mut conflicting = request;
         conflicting.provider = "other-provider".to_owned();
         assert!(matches!(
