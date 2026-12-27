@@ -12,6 +12,7 @@ pub struct CreatePaymentAttempt {
     pub order_reference: String,
     pub provider: String,
     pub idempotency_key: String,
+    pub request_context: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,12 +165,13 @@ pub async fn create_payment_attempt(
     .ok_or(PaymentError::OrderNotFound)?;
 
     let idempotency_scope = format!("order:{}", order.id);
-    let canonical_request =
-        format!(
-            "order:{}:provider:{}",
-            request.order_reference.len(),
-            request.order_reference
-        ) + &format!(":provider:{}:{}", request.provider.len(), request.provider);
+    let canonical_request = format!(
+        "order:{}:provider:{}:context:{}:{}",
+        request.order_reference.len(),
+        request.order_reference,
+        request.provider.len(),
+        request.provider,
+    ) + &format!(":{}:{}", request.request_context.len(), request.request_context);
     let request_hash: Vec<u8> =
         sqlx::query_scalar("SELECT digest(convert_to($1, 'UTF8'), 'sha256')")
             .bind(&canonical_request)
@@ -592,6 +594,8 @@ fn validate_attempt_request(request: &CreatePaymentAttempt) -> Result<(), Paymen
         || request.idempotency_key.trim().is_empty()
         || request.idempotency_key.len() > 128
         || request.idempotency_key.chars().any(char::is_whitespace)
+        || request.request_context.len() > 512
+        || request.request_context.contains('\0')
     {
         return Err(PaymentError::InvalidRequest);
     }
@@ -729,6 +733,7 @@ mod tests {
             order_reference: order_reference.clone(),
             provider: "zpay".to_owned(),
             idempotency_key: format!("attempt-{suffix}"),
+            request_context: String::new(),
         };
         let first = create_payment_attempt(&pool, request.clone())
             .await
@@ -745,6 +750,7 @@ mod tests {
                     order_reference: order_reference.clone(),
                     provider: "zpay".to_owned(),
                     idempotency_key: format!("second-attempt-{suffix}"),
+                    request_context: String::new(),
                 },
             )
             .await,
@@ -900,6 +906,7 @@ mod tests {
                 order_reference: late_order.clone(),
                 provider: "zpay".to_owned(),
                 idempotency_key: format!("late-attempt-{suffix}"),
+                request_context: String::new(),
             },
         )
         .await
