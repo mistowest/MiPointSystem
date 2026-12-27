@@ -291,7 +291,10 @@ pub fn router(pool: PgPool) -> Router {
         .route("/orders", post(create_commerce_order))
         .route("/orders/{order_reference}", get(get_commerce_order))
         .route("/orders/{order_reference}/pix", post(create_order_pix))
-        .route("/orders/{order_reference}/mpt", post(create_order_mpt_payment))
+        .route(
+            "/orders/{order_reference}/mpt",
+            post(create_order_mpt_payment),
+        )
         .route("/wallet", get(current_wallet))
         .route("/wallet/history", get(wallet_history))
         .route("/wallet/purchases", post(create_wallet_purchase))
@@ -676,34 +679,31 @@ async fn create_order_mpt_payment(
     ))
 }
 
-fn mpt_checkout_api_error(
-    error: MptCheckoutError,
-) -> (StatusCode, Json<ApiErrorResponse>) {
+fn mpt_checkout_api_error(error: MptCheckoutError) -> (StatusCode, Json<ApiErrorResponse>) {
     match error {
         MptCheckoutError::OrderNotFound => api_error(StatusCode::NOT_FOUND, "order_not_found"),
-        MptCheckoutError::UnsupportedCurrency => {
-            api_error(StatusCode::UNPROCESSABLE_ENTITY, "order_currency_must_be_mpt")
-        }
+        MptCheckoutError::UnsupportedCurrency => api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "order_currency_must_be_mpt",
+        ),
         MptCheckoutError::WalletNotFound => api_error(StatusCode::NOT_FOUND, "wallet_not_found"),
         MptCheckoutError::InsufficientFunds => {
             api_error(StatusCode::PAYMENT_REQUIRED, "insufficient_mpt_balance")
         }
-        MptCheckoutError::WalletInactive => {
-            api_error(StatusCode::CONFLICT, "wallet_inactive")
-        }
+        MptCheckoutError::WalletInactive => api_error(StatusCode::CONFLICT, "wallet_inactive"),
         MptCheckoutError::UserUnavailable => {
             api_error(StatusCode::CONFLICT, "wallet_owner_unavailable")
         }
-        MptCheckoutError::AttemptNotPayable => {
-            api_error(StatusCode::CONFLICT, "payment_attempt_not_payable_use_new_key")
-        }
+        MptCheckoutError::AttemptNotPayable => api_error(
+            StatusCode::CONFLICT,
+            "payment_attempt_not_payable_use_new_key",
+        ),
         MptCheckoutError::ReservationExpired => {
             api_error(StatusCode::CONFLICT, "mpt_reservation_expired_use_new_key")
         }
         MptCheckoutError::Payment(error) => payment_api_error(error),
         MptCheckoutError::Reservation(error) => match error {
-            PurchaseReservationError::InvalidAmount
-            | PurchaseReservationError::InvalidRequest => {
+            PurchaseReservationError::InvalidAmount | PurchaseReservationError::InvalidRequest => {
                 api_error(StatusCode::BAD_REQUEST, "invalid_mpt_checkout_request")
             }
             PurchaseReservationError::WalletNotFound => {
@@ -2287,7 +2287,10 @@ mod tests {
             CreateIntegration {
                 name: "MPT checkout integration".to_owned(),
                 platform: platform.clone(),
-                scopes: vec![IntegrationScope::PaymentsWrite, IntegrationScope::OrdersRead],
+                scopes: vec![
+                    IntegrationScope::PaymentsWrite,
+                    IntegrationScope::OrdersRead,
+                ],
                 expires_at: None,
             },
         )
@@ -2407,23 +2410,34 @@ mod tests {
                 .contains(r#""replayed":true"#)
         );
 
-        let balances: Vec<(String, i64)> = sqlx::query_as(
-            "SELECT bucket, balance FROM wallet_balances WHERE wallet_id = $1",
-        )
-        .bind(identity.wallet_id)
-        .fetch_all(&pool)
-        .await
-        .expect("read wallet balances after MPT checkout");
+        let balances: Vec<(String, i64)> =
+            sqlx::query_as("SELECT bucket, balance FROM wallet_balances WHERE wallet_id = $1")
+                .bind(identity.wallet_id)
+                .fetch_all(&pool)
+                .await
+                .expect("read wallet balances after MPT checkout");
         assert_eq!(
-            balances.iter().find(|(bucket, _)| bucket == "promotional").unwrap().1,
+            balances
+                .iter()
+                .find(|(bucket, _)| bucket == "promotional")
+                .unwrap()
+                .1,
             0
         );
         assert_eq!(
-            balances.iter().find(|(bucket, _)| bucket == "earned").unwrap().1,
+            balances
+                .iter()
+                .find(|(bucket, _)| bucket == "earned")
+                .unwrap()
+                .1,
             0
         );
         assert_eq!(
-            balances.iter().find(|(bucket, _)| bucket == "purchased").unwrap().1,
+            balances
+                .iter()
+                .find(|(bucket, _)| bucket == "purchased")
+                .unwrap()
+                .1,
             50
         );
 
@@ -2509,7 +2523,10 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method("POST")
-                    .uri(format!("/v1/orders/{}/mpt", insufficient_order.order_reference))
+                    .uri(format!(
+                        "/v1/orders/{}/mpt",
+                        insufficient_order.order_reference
+                    ))
                     .header(AUTHORIZATION, format!("Bearer {}", integration.token))
                     .header("content-type", "application/json")
                     .body(Body::from(format!(
@@ -2575,13 +2592,12 @@ mod tests {
         )
         .await
         .expect("create worker payment attempt");
-        let worker_order_id: Uuid = sqlx::query_scalar(
-            "SELECT id FROM commerce_orders WHERE order_reference = $1",
-        )
-        .bind(&worker_order.order_reference)
-        .fetch_one(&pool)
-        .await
-        .expect("read worker order ID");
+        let worker_order_id: Uuid =
+            sqlx::query_scalar("SELECT id FROM commerce_orders WHERE order_reference = $1")
+                .bind(&worker_order.order_reference)
+                .fetch_one(&pool)
+                .await
+                .expect("read worker order ID");
         let worker_reservation = reserve_wallet_purchase(
             &pool,
             ReserveWalletPurchase {
@@ -2606,21 +2622,19 @@ mod tests {
             .await
             .expect("reconcile committed MPT payment");
         assert!(reconciled >= 1);
-        let worker_order_status: String = sqlx::query_scalar(
-            "SELECT status FROM commerce_orders WHERE order_reference = $1",
-        )
-        .bind(&worker_order.order_reference)
-        .fetch_one(&pool)
-        .await
-        .expect("read reconciled worker order status");
+        let worker_order_status: String =
+            sqlx::query_scalar("SELECT status FROM commerce_orders WHERE order_reference = $1")
+                .bind(&worker_order.order_reference)
+                .fetch_one(&pool)
+                .await
+                .expect("read reconciled worker order status");
         assert_eq!(worker_order_status, "paid");
-        let worker_attempt_status: String = sqlx::query_scalar(
-            "SELECT status FROM commerce_payment_attempts WHERE id = $1",
-        )
-        .bind(worker_attempt.attempt_id)
-        .fetch_one(&pool)
-        .await
-        .expect("read reconciled worker attempt status");
+        let worker_attempt_status: String =
+            sqlx::query_scalar("SELECT status FROM commerce_payment_attempts WHERE id = $1")
+                .bind(worker_attempt.attempt_id)
+                .fetch_one(&pool)
+                .await
+                .expect("read reconciled worker attempt status");
         assert_eq!(worker_attempt_status, "succeeded");
         pool.close().await;
     }
