@@ -704,14 +704,13 @@ mod tests {
             record_verified_payment_event(&pool, conflicting_event).await,
             Err(PaymentError::EventConflict)
         ));
-        let mut conflicting_kind = RecordVerifiedPaymentEvent {
+        let conflicting_kind = RecordVerifiedPaymentEvent {
             attempt_id: first.attempt_id,
             provider: "zpay".to_owned(),
             provider_event_id: format!("evt-success-{suffix}"),
             kind: VerifiedPaymentEventKind::Failed,
             payload: format!("verified-success-{suffix}").into_bytes(),
         };
-        conflicting_kind.payload = format!("verified-success-{suffix}").into_bytes();
         assert!(matches!(
             record_verified_payment_event(&pool, conflicting_kind).await,
             Err(PaymentError::EventConflict)
