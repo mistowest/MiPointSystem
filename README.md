@@ -22,6 +22,7 @@ MiPointSystem is the source of truth for identities, wallets, accounting, paymen
 - Wallet purchase reservations hold bucket-specific funds for two minutes by default; only committed reservations post to the ledger, while cancelled or expired holds release availability.
 - The read-only catalog API exposes active products and published, versioned BRL/MPT offers to integrations with `catalog:read`.
 - The scoped `POST /v1/orders` API creates pending-payment orders with immutable product/offer snapshots, one currency per order, checked integer totals, and idempotent replay; it does not confirm payment or reserve inventory.
+- Internal payment services create provider-neutral attempts from immutable order totals, attach one immutable provider reference, and process append-only, payload-hashed provider events idempotently. These primitives are not exposed over HTTP; no provider adapter or public payment endpoint is active.
 - PostgreSQL integration harness for core ledger invariants.
 - Non-root Docker runtime with an HTTP readiness healthcheck.
 - Docker image and Compose deployment baseline.
@@ -30,7 +31,7 @@ The scoped `POST /v1/wallet/purchases` endpoint is available to integrations wit
 
 ## Commerce design
 
-The catalog, order, payment, fulfillment, and entitlement boundaries are documented in [docs/COMMERCE_SPEC.md](docs/COMMERCE_SPEC.md). Order creation is enabled for integrations with `orders:create`; payment, fulfillment, entitlement, and administrative catalog mutations remain disabled until their business and authorization requirements are implemented.
+The catalog, order, payment, fulfillment, and entitlement boundaries are documented in [docs/COMMERCE_SPEC.md](docs/COMMERCE_SPEC.md). Order creation is enabled for integrations with `orders:create`. Provider-neutral payment attempt/event primitives exist internally, but provider adapters and public payment routes, fulfillment, entitlement, and administrative catalog mutations remain disabled until their requirements are implemented.
 
 ## Ledger design
 
@@ -100,7 +101,7 @@ docker compose up --build
 2. Wallet queries and ledger posting service.
 3. Versioned API contracts and scope enforcement for financial routes.
 4. Rewards and economy rules.
-5. Catalog, orders and entitlements.
+5. Catalog, orders, payment adapters and entitlements.
 6. Z.PAY Pix adapter and verified webhooks.
 7. Audit checkpoints, operational hardening and Dokploy deployment.
 
