@@ -10,7 +10,8 @@ CREATE TABLE commerce_payment_attempts (
     order_id UUID NOT NULL,
     provider TEXT NOT NULL
         CHECK (provider ~ '^[a-z0-9_-]{2,32}$'),
-    provider_reference TEXT,
+    provider_reference TEXT
+        CHECK (provider_reference IS NULL OR length(btrim(provider_reference)) BETWEEN 1 AND 200),
     currency TEXT NOT NULL CHECK (currency IN ('BRL', 'MPT')),
     amount BIGINT NOT NULL CHECK (amount > 0),
     status TEXT NOT NULL DEFAULT 'pending'
@@ -80,6 +81,23 @@ BEGIN
        OR NEW.request_hash IS DISTINCT FROM OLD.request_hash
        OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
         RAISE EXCEPTION 'commerce payment attempt identity is immutable'
+            USING ERRCODE = '55000';
+    END IF;
+
+    IF NEW.provider_reference IS DISTINCT FROM OLD.provider_reference
+       AND (OLD.provider_reference IS NOT NULL OR NEW.provider_reference IS NULL) THEN
+        RAISE EXCEPTION 'payment provider reference can only be assigned once'
+            USING ERRCODE = '55000';
+    END IF;
+
+    IF OLD.succeeded_at IS NOT NULL
+       AND NEW.succeeded_at IS DISTINCT FROM OLD.succeeded_at THEN
+        RAISE EXCEPTION 'payment success timestamp is immutable'
+            USING ERRCODE = '55000';
+    END IF;
+
+    IF NEW.succeeded_at IS NOT NULL AND NEW.status <> 'succeeded' THEN
+        RAISE EXCEPTION 'payment success timestamp requires succeeded status'
             USING ERRCODE = '55000';
     END IF;
 
