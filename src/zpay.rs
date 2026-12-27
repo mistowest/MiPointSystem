@@ -314,6 +314,38 @@ mod tests {
     }
 
     #[test]
+    fn rejects_insecure_remote_base_urls_and_accepts_https() {
+        assert!(matches!(
+            ZPayClient::new(
+                "client-id".to_owned(),
+                "client-secret".to_owned(),
+                "http://payments.example.test/api/v1".to_owned(),
+            ),
+            Err(ZPayError::InvalidBaseUrl)
+        ));
+        assert!(ZPayClient::new(
+            "client-id".to_owned(),
+            "client-secret".to_owned(),
+            "https://payments.example.test/api/v1".to_owned(),
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn rejects_amounts_with_sub_cent_precision_and_overflow() {
+        let fractional_cent = serde_json::json!(1.234);
+        assert!(matches!(
+            parse_brl_amount_cents(fractional_cent.as_number().unwrap()),
+            Err(ZPayError::InvalidResponse)
+        ));
+        let negative = serde_json::json!(-1.0);
+        assert!(matches!(
+            parse_brl_amount_cents(negative.as_number().unwrap()),
+            Err(ZPayError::InvalidResponse)
+        ));
+    }
+
+    #[test]
     fn verifies_timestamped_webhook_hmac() {
         let secret = "zwhsec-test-secret";
         let timestamp = "1800000000";
