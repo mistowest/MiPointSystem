@@ -158,7 +158,7 @@ pub async fn create_order(
 
     let currency = currency.ok_or(OrderError::InvalidRequest)?;
     let order_id = Uuid::new_v4();
-    let order_reference = format!("MPT-{}", order_id.simple().to_string().to_ascii_uppercase());
+    let order_reference = format!("ORD-{}", order_id.simple().to_string().to_ascii_uppercase());
     let request_hash: Vec<u8> =
         sqlx::query_scalar("SELECT digest(convert_to($1, 'UTF8'), 'sha256')")
             .bind(&canonical_request)
