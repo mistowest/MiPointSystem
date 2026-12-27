@@ -610,6 +610,17 @@ mod tests {
         .execute(&pool)
         .await
         .expect("expire worker lease");
+        assert!(matches!(
+            renew_fulfillment_lease(
+                &pool,
+                integration.integration_id,
+                claimed[0].task_id,
+                "worker-a",
+                120
+            )
+            .await,
+            Err(FulfillmentError::LeaseNotOwned)
+        ));
 
         assert!(matches!(
             load_fulfillment_order(
