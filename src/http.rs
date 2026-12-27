@@ -15,10 +15,10 @@ use uuid::Uuid;
 
 use crate::catalog::{CatalogError, CatalogProduct, list_published_catalog};
 use crate::history::{TransactionCursor, WalletHistoryError, get_wallet_transaction_history};
-use crate::orders::{CreateOrder, CreateOrderLine, OrderError, create_order};
 use crate::integrations::{
     AuthenticatedIntegration, IntegrationAuthError, IntegrationScope, authenticate_integration,
 };
+use crate::orders::{CreateOrder, CreateOrderLine, OrderError, create_order};
 use crate::reservations::{
     PurchaseReservationError, ReserveWalletPurchase, complete_wallet_purchase_reservation,
     release_wallet_purchase_reservation, reserve_wallet_purchase,
@@ -301,7 +301,10 @@ async fn create_commerce_order(
     Extension(integration): Extension<AuthenticatedIntegration>,
     Json(request): Json<OrderCreateRequest>,
 ) -> Result<(StatusCode, Json<OrderResponse>), (StatusCode, Json<ApiErrorResponse>)> {
-    if integration.require_scope(IntegrationScope::OrdersCreate).is_err() {
+    if integration
+        .require_scope(IntegrationScope::OrdersCreate)
+        .is_err()
+    {
         return Err(api_error(StatusCode::FORBIDDEN, "insufficient_scope"));
     }
     let Some(platform) = integration.platform.as_deref() else {
@@ -310,19 +313,26 @@ async fn create_commerce_order(
             "integration_platform_not_configured",
         ));
     };
-    let identity = match get_wallet_by_identity(&state.db, platform, &request.external_user_id).await {
-        Ok(identity) => identity,
-        Err(WalletQueryError::InvalidExternalUserId) => {
-            return Err(api_error(StatusCode::BAD_REQUEST, "invalid_external_user_id"));
-        }
-        Err(WalletQueryError::WalletNotFound) => {
-            return Err(api_error(StatusCode::NOT_FOUND, "customer_not_found"));
-        }
-        Err(error) => {
-            tracing::error!(%error, "order customer identity lookup failed");
-            return Err(api_error(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable"));
-        }
-    };
+    let identity =
+        match get_wallet_by_identity(&state.db, platform, &request.external_user_id).await {
+            Ok(identity) => identity,
+            Err(WalletQueryError::InvalidExternalUserId) => {
+                return Err(api_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_external_user_id",
+                ));
+            }
+            Err(WalletQueryError::WalletNotFound) => {
+                return Err(api_error(StatusCode::NOT_FOUND, "customer_not_found"));
+            }
+            Err(error) => {
+                tracing::error!(%error, "order customer identity lookup failed");
+                return Err(api_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "identity_unavailable",
+                ));
+            }
+        };
 
     let receipt = create_order(
         &state.db,
@@ -332,30 +342,47 @@ async fn create_commerce_order(
             platform: platform.to_owned(),
             external_user_id: request.external_user_id,
             idempotency_key: request.idempotency_key,
-            lines: request.lines.into_iter().map(|line| CreateOrderLine {
-                sku: line.sku,
-                offer_version: line.offer_version,
-                quantity: line.quantity,
-            }).collect(),
+            lines: request
+                .lines
+                .into_iter()
+                .map(|line| CreateOrderLine {
+                    sku: line.sku,
+                    offer_version: line.offer_version,
+                    quantity: line.quantity,
+                })
+                .collect(),
         },
-    ).await.map_err(order_api_error)?;
+    )
+    .await
+    .map_err(order_api_error)?;
 
-    let status = if receipt.replayed { StatusCode::OK } else { StatusCode::CREATED };
-    Ok((status, Json(OrderResponse {
-        order_reference: receipt.order_reference,
-        currency: receipt.currency,
-        total_amount: receipt.total_amount.to_string(),
-        status: receipt.status,
-        replayed: receipt.replayed,
-    })))
+    let status = if receipt.replayed {
+        StatusCode::OK
+    } else {
+        StatusCode::CREATED
+    };
+    Ok((
+        status,
+        Json(OrderResponse {
+            order_reference: receipt.order_reference,
+            currency: receipt.currency,
+            total_amount: receipt.total_amount.to_string(),
+            status: receipt.status,
+            replayed: receipt.replayed,
+        }),
+    ))
 }
 
 fn order_api_error(error: OrderError) -> (StatusCode, Json<ApiErrorResponse>) {
     match error {
         OrderError::InvalidRequest => api_error(StatusCode::BAD_REQUEST, "invalid_order"),
         OrderError::OfferUnavailable => api_error(StatusCode::CONFLICT, "offer_unavailable"),
-        OrderError::MixedCurrency => api_error(StatusCode::UNPROCESSABLE_ENTITY, "mixed_currency_order"),
-        OrderError::AmountOverflow => api_error(StatusCode::UNPROCESSABLE_ENTITY, "order_total_overflow"),
+        OrderError::MixedCurrency => {
+            api_error(StatusCode::UNPROCESSABLE_ENTITY, "mixed_currency_order")
+        }
+        OrderError::AmountOverflow => {
+            api_error(StatusCode::UNPROCESSABLE_ENTITY, "order_total_overflow")
+        }
         OrderError::IdempotencyConflict => api_error(StatusCode::CONFLICT, "idempotency_conflict"),
         OrderError::Database(error) => {
             tracing::error!(%error, "commerce order creation failed");
