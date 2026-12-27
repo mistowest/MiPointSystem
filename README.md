@@ -21,6 +21,7 @@ MiPointSystem is the source of truth for identities, wallets, accounting, paymen
 - Wallet purchase debits are atomic, idempotent and consume promotional, earned, then purchased MPT.
 - Wallet purchase reservations hold bucket-specific funds for two minutes by default; only committed reservations post to the ledger, while cancelled or expired holds release availability.
 - The read-only catalog API exposes active products and published, versioned BRL/MPT offers to integrations with `catalog:read`.
+- The scoped `POST /v1/orders` API creates pending-payment orders with immutable product/offer snapshots, one currency per order, checked integer totals, and idempotent replay; it does not confirm payment or reserve inventory.
 - PostgreSQL integration harness for core ledger invariants.
 - Non-root Docker runtime with an HTTP readiness healthcheck.
 - Docker image and Compose deployment baseline.
@@ -29,7 +30,7 @@ The scoped `POST /v1/wallet/purchases` endpoint is available to integrations wit
 
 ## Commerce design
 
-The proposed catalog, order, payment, fulfillment, and entitlement boundaries are documented in [docs/COMMERCE_SPEC.md](docs/COMMERCE_SPEC.md). This is a technical contract only; commerce write endpoints and payment flows remain disabled until the listed business and authorization decisions are approved.
+The catalog, order, payment, fulfillment, and entitlement boundaries are documented in [docs/COMMERCE_SPEC.md](docs/COMMERCE_SPEC.md). Order creation is enabled for integrations with `orders:create`; payment, fulfillment, entitlement, and administrative catalog mutations remain disabled until their business and authorization requirements are implemented.
 
 ## Ledger design
 
@@ -68,6 +69,7 @@ The service applies pending SQLx migrations on startup.
 - `GET http://localhost:3000/ready`
 - `GET http://localhost:3000/v1/integration` (Bearer token required)
 - `GET http://localhost:3000/v1/catalog` (`catalog:read` scope required; returns active products and published offers)
+- `POST http://localhost:3000/v1/orders` (`orders:create` scope required; requires `external_user_id`, `idempotency_key`, and a `lines` array containing `sku`, `offer_version`, and `quantity`; creates a pending-payment order only)
 - `GET http://localhost:3000/v1/wallet?external_user_id=<platform-user-id>` (`wallet:read` scope required)
 - `GET http://localhost:3000/v1/wallet/history?external_user_id=<platform-user-id>&limit=20` (`wallet:read` scope required)
 - `POST http://localhost:3000/v1/wallet/purchases` (`wallet:write` scope required; requires `external_user_id`, positive integer `amount`, `description`, and `idempotency_key` in JSON)
