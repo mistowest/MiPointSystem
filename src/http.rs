@@ -101,7 +101,7 @@ struct OrderResponse {
 
 #[derive(Serialize)]
 struct OrderLineResponse {
-    line_number: i32,
+    line_number: i16,
     sku: String,
     name: String,
     product_kind: String,
@@ -530,7 +530,7 @@ async fn get_commerce_order(
         return Err(api_error(StatusCode::NOT_FOUND, "order_not_found"));
     };
 
-    let line_rows: Vec<(i32, String, String, String, i32, i32, i64, i64)> = sqlx::query_as(
+    let line_rows: Vec<(i16, String, String, String, i32, i32, i64, i64)> = sqlx::query_as(
         "SELECT line_number, sku_snapshot, product_name_snapshot,
                 product_kind_snapshot, offer_version_snapshot, quantity,
                 unit_amount, line_total
