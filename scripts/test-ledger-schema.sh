@@ -115,10 +115,11 @@ VALUES
      'SCHEMA-CATALOG-01', 'Schema catalog item', 'digital', 1,
      'BRL', 2, 1290, 2580);
 INSERT INTO commerce_payment_attempts
-    (id, order_id, provider, currency, amount, idempotency_scope,
-     idempotency_key, request_hash)
+    (id, order_id, provider, provider_idempotency_key, currency, amount,
+     idempotency_scope, idempotency_key, request_hash)
 VALUES
-    ('$payment_attempt_id', '$commerce_order_id', 'schema-test', 'BRL', 2580,
+    ('$payment_attempt_id', '$commerce_order_id', 'schema-test',
+     'mpt-00000000000040008000000000000080', 'BRL', 2580,
      'order:$commerce_order_id', 'payment-schema-test',
      digest(convert_to('payment-schema-test', 'UTF8'), 'sha256'));
 INSERT INTO commerce_payment_events
@@ -349,6 +350,12 @@ VALUES
     ('00000000-0000-4000-8000-000000000082', '$commerce_order_id',
      'schema-test', 'BRL', 2580, 'order:$commerce_order_id',
      'payment-schema-test-2', digest(convert_to('payment-schema-test-2', 'UTF8'), 'sha256'));
+"
+
+expect_failure "rewrite immutable provider idempotency key" -c "
+UPDATE commerce_payment_attempts
+   SET provider_idempotency_key = 'mpt-replaced'
+ WHERE id = '$payment_attempt_id';
 "
 
 expect_failure "rewrite immutable payment attempt amount" -c "
