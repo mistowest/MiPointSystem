@@ -620,6 +620,26 @@ mod tests {
         assert_eq!(first.currency, "BRL");
         assert_eq!(first.status, "pending");
         assert!(!first.replayed);
+        attach_provider_reference(
+            &pool,
+            first.attempt_id,
+            "zpay",
+            &format!("zpay-ref-{suffix}"),
+        )
+        .await
+        .expect("attach provider reference");
+        attach_provider_reference(
+            &pool,
+            first.attempt_id,
+            "zpay",
+            &format!("zpay-ref-{suffix}"),
+        )
+        .await
+        .expect("replay provider reference");
+        assert!(matches!(
+            attach_provider_reference(&pool, first.attempt_id, "zpay", "different-reference").await,
+            Err(PaymentError::ProviderReferenceConflict)
+        ));
 
         let replay = create_payment_attempt(&pool, request.clone())
             .await
