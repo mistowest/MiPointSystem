@@ -326,15 +326,20 @@ pub async fn find_payment_attempt_for_provider_event(
             return Err(PaymentError::ProviderReferenceConflict);
         }
     }
-    if provider_reference.is_some() && provider_idempotency_key.is_some()
-        && by_reference.is_some() != by_key.is_some()
-    {
-        return Err(PaymentError::ProviderReferenceConflict);
-    }
-
     let Some(attempt) = by_key.or(by_reference) else {
         return Ok(None);
     };
+    if provider_idempotency_key
+        .is_some_and(|key| attempt.provider_idempotency_key != key)
+        || provider_reference.is_some_and(|reference| {
+            attempt
+                .provider_reference
+                .as_deref()
+                .is_some_and(|stored| stored != reference)
+        })
+    {
+        return Err(PaymentError::ProviderReferenceConflict);
+    }
     Ok(Some(PaymentAttemptLookup {
         attempt_id: attempt.id,
         provider_reference: attempt.provider_reference,
