@@ -1,0 +1,205 @@
+use axum::{
+    Json, Router,
+    body::Body,
+    extract::{DefaultBodyLimit, Extension, Path, State},
+    http::{Request, StatusCode, header::AUTHORIZATION},
+    middleware::{self, Next},
+    response::Response,
+    routing::{get, post},
+};
+use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::{
+    fulfillment::{
+        FulfillmentError, FulfillmentOrder, FulfillmentTask, claim_fulfillment_tasks,
+        complete_fulfillment_task, load_fulfillment_order, retry_fulfillment_task,
+    },
+    integrations::{
+        AuthenticatedIntegration, IntegrationAuthError, IntegrationScope,
+        authenticate_integration,
+    },
+};
+
+#[derive(Deserialize)]
+struct ClaimTasksRequest {
+    worker_id: String,
+    batch_size: i64,
+    lease_seconds: i64,
+}
+
+#[derive(Deserialize)]
+struct WorkerIdentityRequest {
+    worker_id: String,
+}
+
+#[derive(Deserialize)]
+struct CompleteTaskRequest {
+    worker_id: String,
+    delivery_reference: String,
+}
+
+#[derive(Deserialize)]
+struct RetryTaskRequest {
+    worker_id: String,
+    delay_seconds: i64,
+}
+
+#[derive(Serialize)]
+struct ApiError {
+    error: &'static str,
+}
+
+pub fn router(pool: PgPool) -> Router {
+    Router::new()
+        .route("/v1/fulfillment/tasks", post(claim_tasks))
+        .route("/v1/fulfillment/tasks/{task_id}", get(get_task_order))
+        .route(
+            "/v1/fulfillment/tasks/{task_id}/complete",
+            post(complete_task),
+        )
+        .route(
+            "/v1/fulfillment/tasks/{task_id}/retry",
+            post(retry_task),
+        )
+        .layer(DefaultBodyLimit::max(65_536))
+        .route_layer(middleware::from_fn_with_state(
+            pool.clone(),
+            authenticate_request,
+        ))
+        .with_state(pool)
+}
+
+async fn authenticate_request(
+    State(pool): State<PgPool>,
+    mut request: Request<Body>,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    let token = request
+        .headers()
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .filter(|token| !token.trim().is_empty())
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+
+    let integration = match authenticate_integration(&pool, token).await {
+        Ok(integration) => integration,
+        Err(IntegrationAuthError::InvalidToken) => return Err(StatusCode::UNAUTHORIZED),
+        Err(error) => {
+            tracing::error!(%error, "fulfillment integration authentication failed");
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+    };
+
+    request.extensions_mut().insert(integration);
+    Ok(next.run(request).await)
+}
+
+async fn claim_tasks(
+    State(pool): State<PgPool>,
+    Extension(integration): Extension<AuthenticatedIntegration>,
+    Json(request): Json<ClaimTasksRequest>,
+) -> Result<Json<Vec<FulfillmentTask>>, (StatusCode, Json<ApiError>)> {
+    require_scope(&integration, IntegrationScope::FulfillmentWrite)?;
+    let tasks = claim_fulfillment_tasks(
+        &pool,
+        integration.integration_id,
+        &request.worker_id,
+        request.batch_size,
+        request.lease_seconds,
+    )
+    .await
+    .map_err(map_fulfillment_error)?;
+    Ok(Json(tasks))
+}
+
+async fn get_task_order(
+    State(pool): State<PgPool>,
+    Extension(integration): Extension<AuthenticatedIntegration>,
+    Path(task_id): Path<Uuid>,
+    Json(request): Json<WorkerIdentityRequest>,
+) -> Result<Json<FulfillmentOrder>, (StatusCode, Json<ApiError>)> {
+    require_scope(&integration, IntegrationScope::FulfillmentRead)?;
+    let order = load_fulfillment_order(
+        &pool,
+        integration.integration_id,
+        task_id,
+        &request.worker_id,
+    )
+    .await
+    .map_err(map_fulfillment_error)?;
+    Ok(Json(order))
+}
+
+async fn complete_task(
+    State(pool): State<PgPool>,
+    Extension(integration): Extension<AuthenticatedIntegration>,
+    Path(task_id): Path<Uuid>,
+    Json(request): Json<CompleteTaskRequest>,
+) -> Result<Json<crate::fulfillment::FulfillmentCompletion>, (StatusCode, Json<ApiError>)> {
+    require_scope(&integration, IntegrationScope::FulfillmentWrite)?;
+    let completion = complete_fulfillment_task(
+        &pool,
+        integration.integration_id,
+        task_id,
+        &request.worker_id,
+        &request.delivery_reference,
+    )
+    .await
+    .map_err(map_fulfillment_error)?;
+    Ok(Json(completion))
+}
+
+async fn retry_task(
+    State(pool): State<PgPool>,
+    Extension(integration): Extension<AuthenticatedIntegration>,
+    Path(task_id): Path<Uuid>,
+    Json(request): Json<RetryTaskRequest>,
+) -> Result<StatusCode, (StatusCode, Json<ApiError>)> {
+    require_scope(&integration, IntegrationScope::FulfillmentWrite)?;
+    retry_fulfillment_task(
+        &pool,
+        integration.integration_id,
+        task_id,
+        &request.worker_id,
+        request.delay_seconds,
+    )
+    .await
+    .map_err(map_fulfillment_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn require_scope(
+    integration: &AuthenticatedIntegration,
+    scope: IntegrationScope,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
+    integration
+        .require_scope(scope)
+        .map_err(|_| api_error(StatusCode::FORBIDDEN, "insufficient_scope"))
+}
+
+fn map_fulfillment_error(
+    error: FulfillmentError,
+) -> (StatusCode, Json<ApiError>) {
+    match error {
+        FulfillmentError::InvalidRequest => api_error(StatusCode::BAD_REQUEST, "invalid_request"),
+        FulfillmentError::TaskNotFound => api_error(StatusCode::NOT_FOUND, "task_not_found"),
+        FulfillmentError::LeaseNotOwned => api_error(StatusCode::CONFLICT, "lease_not_owned"),
+        FulfillmentError::CompletionConflict => {
+            api_error(StatusCode::CONFLICT, "completion_conflict")
+        }
+        FulfillmentError::OrderNotFulfillable => {
+            api_error(StatusCode::CONFLICT, "order_not_fulfillable")
+        }
+        FulfillmentError::Database(error) => {
+            tracing::error!(%error, "fulfillment API database operation failed");
+            api_error(StatusCode::SERVICE_UNAVAILABLE, "fulfillment_unavailable")
+        }
+    }
+}
+
+fn api_error(status: StatusCode, error: &'static str) -> (StatusCode, Json<ApiError>) {
+    (status, Json(ApiError { error }))
+}
